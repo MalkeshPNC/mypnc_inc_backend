@@ -17,7 +17,6 @@ public interface TaskRepository extends JpaRepository<Task, Long> {
             select task from Task task
             where task.reminderDate is not null
               and task.reminderDate <= :today
-              and task.status <> 'DONE'
               and (task.reminderNotifiedOn is null or task.reminderNotifiedOn <> task.reminderDate)
             """)
     List<Task> findRemindersDue(@Param("today") LocalDate today);

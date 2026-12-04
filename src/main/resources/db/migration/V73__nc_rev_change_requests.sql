@@ -1,0 +1,42 @@
+CREATE TABLE tblnc_rev_change_requests (
+    request_id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    nc_id BIGINT NOT NULL,
+    nc_number VARCHAR(80) NOT NULL,
+    qid BIGINT NULL,
+    pcb_part_number VARCHAR(120) NULL,
+    pcb_rev VARCHAR(40) NULL,
+    pcb_new_rev VARCHAR(40) NOT NULL,
+    pcba_part_number VARCHAR(120) NULL,
+    pcba_rev VARCHAR(40) NULL,
+    pcba_new_rev VARCHAR(40) NOT NULL,
+    pcb_decision TEXT NOT NULL,
+    assy_decision TEXT NOT NULL,
+    pcb_keep_reason TEXT NULL,
+    assy_part_changes TEXT NULL,
+    assy_keep_reason TEXT NULL,
+    description TEXT NOT NULL,
+    assign_new TINYINT(1) NOT NULL,
+    quote_update VARCHAR(40) NULL,
+    quote_updated TINYINT(1) NOT NULL DEFAULT 0,
+    quote_update_error VARCHAR(500) NULL,
+    status VARCHAR(40) NOT NULL,
+    task_id BIGINT NULL,
+    new_nc_id BIGINT NULL,
+    created_by BIGINT NOT NULL,
+    created_at DATETIME NOT NULL,
+    approved_at DATETIME NULL,
+    INDEX idx_nc_rev_change_nc (nc_id, status),
+    INDEX idx_nc_rev_change_task (task_id),
+    INDEX idx_nc_rev_change_created (created_at, request_id)
+);
+
+CREATE TABLE tblnc_rev_change_approvals (
+    request_id BIGINT NOT NULL,
+    user_id BIGINT NOT NULL,
+    notified TINYINT(1) NOT NULL,
+    emailed TINYINT(1) NOT NULL,
+    email VARCHAR(320) NULL,
+    email_error VARCHAR(500) NULL,
+    approved_at DATETIME NULL,
+    PRIMARY KEY (request_id, user_id)
+);

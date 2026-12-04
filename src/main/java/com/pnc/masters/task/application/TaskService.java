@@ -10,8 +10,10 @@ import com.pnc.masters.security.AppUserRepository;
 import com.pnc.masters.security.EmployeeGroup;
 import com.pnc.masters.security.EmployeeGroupMember;
 import com.pnc.masters.security.EmployeeGroupMemberRepository;
+import com.pnc.masters.revchange.RevChangeRequestRepository;
 import com.pnc.masters.security.EmployeeGroupRepository;
 import com.pnc.masters.task.Task;
+import com.pnc.masters.task.TaskAssigneeStatusChanged;
 import com.pnc.masters.task.TaskAssignee;
 import com.pnc.masters.task.TaskAssigneeRepository;
 import com.pnc.masters.task.TaskFile;
@@ -37,6 +39,7 @@ import com.pnc.masters.task.api.TaskProgressRequest;
 import com.pnc.masters.task.api.TaskResponse;
 import com.pnc.masters.task.api.TaskUpdateRequest;
 import com.pnc.masters.task.api.TaskValidationException;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
@@ -64,7 +67,6 @@ public class TaskService {
 
     static final String TASK_TYPES_NAME = "Task types";
     static final String TASK_MANAGEMENT_GROUP = "Task Management";
-    static final String DEVELOPMENT = "DEVELOPMENT";
     static final String QUOTE_REVIEWER = "QUOTE_REVIEWER";
 
     private static final Set<String> STATUSES = Set.of(
@@ -90,6 +92,8 @@ public class TaskService {
     private final AppNotifier notifier;
     private final TaskLogRepository taskLogs;
     private final Clock clock;
+    private final ApplicationEventPublisher events;
+    private final RevChangeRequestRepository revChangeRequests;
 
     public TaskService(TaskRepository tasks,
                        TaskFileRepository files,
@@ -105,7 +109,9 @@ public class TaskService {
                        DocumentProperties documents,
                        AppNotifier notifier,
                        TaskLogRepository taskLogs,
-                       Clock clock) {
+                       Clock clock,
+                       ApplicationEventPublisher events,
+                       RevChangeRequestRepository revChangeRequests) {
         this.tasks = tasks;
         this.files = files;
         this.assignees = assignees;
@@ -121,6 +127,8 @@ public class TaskService {
         this.notifier = notifier;
         this.taskLogs = taskLogs;
         this.clock = clock;
+        this.events = events;
+        this.revChangeRequests = revChangeRequests;
     }
 
     @Transactional(readOnly = true)
@@ -249,7 +257,7 @@ public class TaskService {
         }
         Task task = requireTask(taskId);
         requireCreator(task, userId);
-        if (request.title() != null) {
+        if (request.title() != null && !revChangeRequests.existsByTaskId(task.getTaskId())) {
             task.setTitle(requireTitle(request.title()));
         }
         if (request.description() != null) {
@@ -293,8 +301,7 @@ public class TaskService {
             replaceReviewers(task, userId, request.reviewerIds() == null ? List.of() : request.reviewerIds());
             logChange(task.getTaskId(), userId, "Reviewer", previous, reviewerSummary(task.getTaskId()));
         }
-        syncAssigneeStatuses(task, userId);
-        if (request.status() != null) {
+        if (request.status() != null && !hasParticipants(task)) {
             String next = requireStatus(request.status());
             String previous = task.getStatus();
             task.setStatus(next);
@@ -314,18 +321,20 @@ public class TaskService {
         Task task = requireTask(taskId);
         if (reviewers.findByTaskIdAndUserId(taskId, userId).isPresent()
                 && assignees.findByTaskIdAndUserId(taskId, userId).isEmpty()) {
+            TaskReviewer row = reviewers.findByTaskIdAndUserId(taskId, userId).orElseThrow();
             if (request.status() != null) {
-                throw new TaskValidationException("A reviewer can comment on this task.");
+                String previous = row.getStatus();
+                row.setStatus(requireStatus(request.status()));
+                logChange(task.getTaskId(), userId, "Status", statusText(previous), statusText(row.getStatus()));
             }
             if (request.commentSpecified()) {
-                TaskReviewer row = reviewers.findByTaskIdAndUserId(taskId, userId).orElseThrow();
                 String next = cleanText(request.comment(), COMMENT_LIMIT);
                 if (!Objects.equals(row.getComment(), next)) {
                     row.setComment(next);
                     row.setCommentAt(next == null ? null : LocalDateTime.now(clock));
-                    reviewers.save(row);
                 }
             }
+            reviewers.save(row);
             task.setUpdatedAt(LocalDateTime.now(clock));
             return toResponse(tasks.save(task));
         }
@@ -342,27 +351,49 @@ public class TaskService {
         }
         List<Long> taskIds = due.stream().map(Task::getTaskId).toList();
         Map<Long, List<Long>> people = new HashMap<>();
+        Map<Long, Map<Long, String>> assigneeStatuses = new HashMap<>();
         for (TaskAssignee row : assignees.findByTaskIdIn(taskIds)) {
             people.computeIfAbsent(row.getTaskId(), key -> new ArrayList<>()).add(row.getUserId());
+            assigneeStatuses.computeIfAbsent(row.getTaskId(), key -> new HashMap<>()).put(row.getUserId(), row.getStatus());
         }
         Map<Long, List<Long>> reviewerIds = new HashMap<>();
+        Map<Long, Map<Long, String>> reviewerStatuses = new HashMap<>();
         for (TaskReviewer row : reviewers.findByTaskIdIn(taskIds)) {
             reviewerIds.computeIfAbsent(row.getTaskId(), key -> new ArrayList<>()).add(row.getUserId());
+            reviewerStatuses.computeIfAbsent(row.getTaskId(), key -> new HashMap<>()).put(row.getUserId(), row.getStatus());
         }
         for (Task task : due) {
+            Map<Long, String> assigneeStatus = assigneeStatuses.getOrDefault(task.getTaskId(), Map.of());
+            Map<Long, String> reviewerStatus = reviewerStatuses.getOrDefault(task.getTaskId(), Map.of());
+            boolean unassigned = assigneeStatus.isEmpty() && reviewerStatus.isEmpty();
             if (task.getReminderDate() == null
                     || task.getReminderDate().isAfter(today)
-                    || Task.DONE.equals(task.getStatus())
                     || task.getReminderDate().equals(task.getReminderNotifiedOn())) {
                 continue;
             }
+            if (unassigned && Task.DONE.equals(task.getStatus())) {
+                task.setReminderNotifiedOn(task.getReminderDate());
+                tasks.save(task);
+                continue;
+            }
             List<Long> recipients = new ArrayList<>();
-            addRecipient(recipients, task.getCreatedBy());
+            if (!personallyDone(task.getCreatedBy(), assigneeStatus, reviewerStatus)) {
+                addRecipient(recipients, task.getCreatedBy());
+            }
             for (Long reviewerId : reviewerIds.getOrDefault(task.getTaskId(), List.of())) {
-                addRecipient(recipients, reviewerId);
+                if (!personallyDone(reviewerId, assigneeStatus, reviewerStatus)) {
+                    addRecipient(recipients, reviewerId);
+                }
             }
             for (Long userId : people.getOrDefault(task.getTaskId(), List.of())) {
-                addRecipient(recipients, userId);
+                if (!personallyDone(userId, assigneeStatus, reviewerStatus)) {
+                    addRecipient(recipients, userId);
+                }
+            }
+            if (recipients.isEmpty()) {
+                task.setReminderNotifiedOn(task.getReminderDate());
+                tasks.save(task);
+                continue;
             }
             notifier.notifyUsers(
                     recipients,
@@ -486,7 +517,6 @@ public class TaskService {
     private void replaceAssignees(Task task, Long actorId, List<Long> userIds, boolean creating) {
         List<Long> ids = distinct(userIds);
         Set<Long> allowed = assignableIds();
-        boolean development = isDevelopment(task.getTaskType());
         Map<Long, TaskAssignee> existing = new HashMap<>();
         for (TaskAssignee row : assignees.findByTaskIdOrderByUserIdAsc(task.getTaskId())) {
             existing.put(row.getUserId(), row);
@@ -512,45 +542,14 @@ public class TaskService {
                 row.setTaskId(task.getTaskId());
                 row.setUserId(id);
                 row.setAssignedBy(actorId);
-                row.setStatus(development ? null : Task.CREATED);
+                row.setStatus(Task.CREATED);
                 row.setUpdatedAt(now);
                 assignees.save(row);
                 if (!id.equals(actorId)) {
                     notifyAssignee(actorId, id);
                 }
-            } else if (development) {
-                String previous = row.getStatus();
-                row.setStatus(null);
-                assignees.save(row);
-                logChange(task.getTaskId(), actorId, "Status", statusText(previous), null);
-            } else if (row.getStatus() == null) {
-                String kept = keptStatus(task);
-                row.setStatus(kept);
-                row.setUpdatedAt(now);
-                assignees.save(row);
-                logChange(task.getTaskId(), actorId, "Status", null, statusText(kept));
             } else if (creating) {
                 assignees.save(row);
-            }
-        }
-    }
-
-    private void syncAssigneeStatuses(Task task, Long userId) {
-        boolean development = isDevelopment(task.getTaskType());
-        LocalDateTime now = LocalDateTime.now(clock);
-        for (TaskAssignee row : assignees.findByTaskIdOrderByUserIdAsc(task.getTaskId())) {
-            if (development && row.getStatus() != null) {
-                String previous = row.getStatus();
-                row.setStatus(null);
-                row.setUpdatedAt(now);
-                assignees.save(row);
-                logChange(task.getTaskId(), userId, "Status", statusText(previous), null);
-            } else if (!development && (row.getStatus() == null || row.getStatus().isBlank())) {
-                String kept = keptStatus(task);
-                row.setStatus(kept);
-                row.setUpdatedAt(now);
-                assignees.save(row);
-                logChange(task.getTaskId(), userId, "Status", null, statusText(kept));
             }
         }
     }
@@ -560,9 +559,6 @@ public class TaskService {
                 .orElseThrow(() -> new TaskValidationException("This task is not assigned to you"));
         String previousStatus = row.getStatus();
         if (status != null) {
-            if (isDevelopment(task.getTaskType())) {
-                throw new TaskValidationException("This task uses the creator's status. Add a comment instead.");
-            }
             row.setStatus(requireStatus(status));
         }
         if (commentSpecified) {
@@ -577,6 +573,14 @@ public class TaskService {
         }
         row.setUpdatedAt(LocalDateTime.now(clock));
         assignees.save(row);
+        if (status != null) {
+            events.publishEvent(new TaskAssigneeStatusChanged(task.getTaskId(), userId, row.getStatus()));
+        }
+    }
+
+    private boolean hasParticipants(Task task) {
+        return !assignees.findByTaskIdOrderByUserIdAsc(task.getTaskId()).isEmpty()
+                || !reviewers.findByTaskIdOrderByUserIdAsc(task.getTaskId()).isEmpty();
     }
 
     private void touch(Long taskId) {
@@ -614,6 +618,7 @@ public class TaskService {
             TaskReviewer row = new TaskReviewer();
             row.setTaskId(task.getTaskId());
             row.setUserId(id);
+            row.setStatus(Task.CREATED);
             reviewers.save(row);
             added.add(id);
         }
@@ -691,12 +696,30 @@ public class TaskService {
             return false;
         }
         for (TaskAssignee row : assignees.findByTaskIdOrderByUserIdAsc(task.getTaskId())) {
-            String status = row.getStatus();
-            if (status != null && !status.isBlank() && !Task.CREATED.equals(status)) {
+            if (leftCreated(row.getStatus())) {
+                return false;
+            }
+        }
+        for (TaskReviewer row : reviewers.findByTaskIdOrderByUserIdAsc(task.getTaskId())) {
+            if (leftCreated(row.getStatus())) {
                 return false;
             }
         }
         return true;
+    }
+
+    private static boolean leftCreated(String status) {
+        return status != null && !status.isBlank() && !Task.CREATED.equals(status);
+    }
+
+    private static boolean personallyDone(Long userId, Map<Long, String> assigneeStatus, Map<Long, String> reviewerStatus) {
+        if (userId == null) {
+            return false;
+        }
+        if (assigneeStatus.containsKey(userId)) {
+            return Task.DONE.equals(assigneeStatus.get(userId));
+        }
+        return reviewerStatus.containsKey(userId) && Task.DONE.equals(reviewerStatus.get(userId));
     }
 
     private void requireCreator(Task task, Long userId) {
@@ -778,6 +801,7 @@ public class TaskService {
             reviewerResponses.add(new TaskReviewerResponse(
                     reviewer.getUserId(),
                     name(names, reviewer.getUserId()),
+                    reviewer.getStatus(),
                     reviewer.getComment(),
                     reviewer.getCommentAt()));
         }
@@ -937,15 +961,6 @@ public class TaskService {
             return List.of();
         }
         return ids.stream().filter(id -> id != null).distinct().toList();
-    }
-
-    static boolean isDevelopment(String taskType) {
-        return taskType != null && DEVELOPMENT.equalsIgnoreCase(taskType.trim());
-    }
-
-    private static String keptStatus(Task task) {
-        String status = task.getStatus();
-        return status == null || status.isBlank() ? Task.CREATED : status;
     }
 
     private String cleanType(String requested, String current) {

@@ -23,6 +23,9 @@ public class TaskReviewer {
     @Column(name = "user_id")
     private Long userId;
 
+    @Column(length = 20)
+    private String status;
+
     @Column(columnDefinition = "TEXT")
     private String comment;
 
@@ -33,6 +36,8 @@ public class TaskReviewer {
     public void setTaskId(Long taskId) { this.taskId = taskId; }
     public Long getUserId() { return userId; }
     public void setUserId(Long userId) { this.userId = userId; }
+    public String getStatus() { return status; }
+    public void setStatus(String status) { this.status = status; }
     public String getComment() { return comment; }
     public void setComment(String comment) { this.comment = comment; }
     public LocalDateTime getCommentAt() { return commentAt; }

@@ -408,6 +408,31 @@ public class QuoteService {
         return toResponse(saved, userId, true);
     }
 
+    /**
+     * Writes the new PCB and PCBA revs onto one quote. The NC, part numbers,
+     * and quote number stay as they are.
+     */
+    public void applyKeptRevisions(Long qid, String pcbRevision, String pcbaRevision, Long userId) {
+        Quote quote = getQuote(qid);
+        String nextPcb = blankToNull(pcbRevision);
+        String nextPcba = blankToNull(pcbaRevision);
+        String previousPcb = blankToNull(quote.getPcbRevision());
+        String previousPcba = blankToNull(quote.getPcbaRevision());
+        quote.setPcbRevision(nextPcb);
+        quote.setPcbaRevision(nextPcba);
+        quote.setUpdatedByUserId(userId);
+        quote.setUpdatedAt(LocalDateTime.now());
+        Quote saved = quoteRepository.save(quote);
+        String summary = revisionChange("PCB rev", previousPcb, nextPcb)
+                + ". " + revisionChange("PCBA rev", previousPcba, nextPcba);
+        AppUser user = userRepository.findById(userId).orElse(null);
+        recordHistory(saved, QuoteHistory.ACTION_UPDATED, userId, user, summary);
+    }
+
+    private static String revisionChange(String label, String previous, String next) {
+        return label + " " + (previous == null ? "—" : previous) + " → " + (next == null ? "—" : next);
+    }
+
     public void delete(Long id) {
         Quote quote = getQuote(id);
         quote.setDeleted(true);

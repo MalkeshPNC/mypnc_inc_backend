@@ -3,8 +3,12 @@ package com.pnc.masters.ncmaster;
 import com.pnc.masters.ncmaster.api.NcMasterNotFoundException;
 import com.pnc.masters.ncmaster.api.NcMasterRequest;
 import com.pnc.masters.ncmaster.api.NcMasterResponse;
+import com.pnc.masters.ncmaster.api.NcPartMatchResponse;
 import com.pnc.masters.quote.QuoteRepository;
+import com.pnc.masters.revchange.RevChangeRequest;
+import com.pnc.masters.revchange.RevChangeRequestRepository;
 import com.pnc.masters.quote.api.QuoteLinkResponse;
+import com.pnc.masters.ncmaster.api.NcMasterValidationException;
 import com.pnc.masters.ncmaster.api.NcNumberAvailabilityResponse;
 import com.pnc.masters.ncmaster.api.NcNumberExistsException;
 import com.pnc.masters.ncmaster.api.PcbaNoteLookupResponse;
@@ -13,10 +17,13 @@ import com.pnc.masters.security.AppUserRepository;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 @Service
 @Transactional
@@ -26,28 +33,33 @@ public class NcMasterService {
     private final PcbaNoteRepository pcbaNoteRepository;
     private final AppUserRepository userRepository;
     private final QuoteRepository quoteRepository;
+    private final RevChangeRequestRepository revChangeRequests;
 
     public NcMasterService(
             NcMasterRepository ncMasterRepository,
             PcbaNoteRepository pcbaNoteRepository,
             AppUserRepository userRepository,
-            QuoteRepository quoteRepository
+            QuoteRepository quoteRepository,
+            RevChangeRequestRepository revChangeRequests
     ) {
         this.ncMasterRepository = ncMasterRepository;
         this.pcbaNoteRepository = pcbaNoteRepository;
         this.userRepository = userRepository;
         this.quoteRepository = quoteRepository;
+        this.revChangeRequests = revChangeRequests;
     }
 
     @Transactional(readOnly = true)
     public List<NcMasterResponse> findAll() {
         Map<String, String> notes = notesByPart();
         Map<Long, Integer> quotes = quoteCounts();
+        Set<Long> pending = new HashSet<>(revChangeRequests.findNcIdsByStatus(RevChangeRequest.WAITING_APPROVAL));
         return ncMasterRepository.findAllByOrderByCreatedAtDesc().stream()
                 .map(record -> toResponse(
                         record,
                         notes.get(partKey(record.getPcbaPartNumber())),
-                        quotes.getOrDefault(record.getNcId(), 0)))
+                        quotes.getOrDefault(record.getNcId(), 0),
+                        pending.contains(record.getNcId())))
                 .toList();
     }
 
@@ -62,7 +74,7 @@ public class NcMasterService {
                 : pcbaNoteRepository.findByPcbaPartNumberIgnoreCase(record.getPcbaPartNumber())
                         .map(PcbaNote::getPcbaNotes)
                         .orElse(null);
-        return toResponse(record, pcbaNotes, quoteCount(record.getNcId()));
+        return toResponse(record, pcbaNotes, quoteCount(record.getNcId()), pendingRevChange(record.getNcId()));
     }
 
     @Transactional(readOnly = true)
@@ -97,6 +109,32 @@ public class NcMasterService {
     }
 
     @Transactional(readOnly = true)
+    public List<NcPartMatchResponse> similar(String field, String partNumber, Long excludeNcId) {
+        boolean pcb = "pcb".equalsIgnoreCase(field == null ? "" : field.trim());
+        boolean pcba = "pcba".equalsIgnoreCase(field == null ? "" : field.trim());
+        if (!pcb && !pcba) {
+            throw new NcMasterValidationException("That part field is not recognized.");
+        }
+        if (PartNumberSimilarity.compact(partNumber).length() < PartNumberSimilarity.MIN_QUERY_LENGTH) {
+            return List.of();
+        }
+        List<NcMaster> records = ncMasterRepository.findAllByOrderByCreatedAtDesc();
+        if (records == null || records.isEmpty()) {
+            return List.of();
+        }
+        Set<Long> pending = new HashSet<>(revChangeRequests.findNcIdsByStatus(RevChangeRequest.WAITING_APPROVAL));
+        return records.stream()
+                .filter(record -> excludeNcId == null || !excludeNcId.equals(record.getNcId()))
+                .map(record -> match(record, pcb ? record.getPcbPartNumber() : record.getPcbaPartNumber(),
+                        pcb ? record.getPcbRev() : record.getPcbaRev(), partNumber, pending.contains(record.getNcId())))
+                .filter(match -> match != null && match.percent() >= PartNumberSimilarity.MIN_PERCENT)
+                .sorted(Comparator.comparingInt(NcPartMatchResponse::percent).reversed()
+                        .thenComparing(NcPartMatchResponse::ncNumber, Comparator.nullsLast(String::compareTo)))
+                .limit(3)
+                .toList();
+    }
+
+    @Transactional(readOnly = true)
     public PcbaNoteLookupResponse lookupPcbaNote(String partNumber) {
         String part = blankToNull(partNumber);
         if (part == null) {
@@ -119,13 +157,14 @@ public class NcMasterService {
         record.setCreatedBy(user == null ? "Unknown" : user.getDisplayName());
         NcMaster saved = ncMasterRepository.save(record);
         String pcbaNotes = syncPcbaNotes(saved.getPcbaPartNumber(), request.pcbaNotes());
-        return toResponse(saved, pcbaNotes, 0);
+        return toResponse(saved, pcbaNotes, 0, false);
     }
 
     public NcMasterResponse update(Long id, NcMasterRequest request) {
         NcMaster record = ncMasterRepository.findById(id).orElseThrow(() -> new NcMasterNotFoundException(id));
-        String ncNumber = normalizeNumber(request.ncNumber());
-        if (ncMasterRepository.existsByNcNumberIgnoreCaseAndNcIdNot(ncNumber, id)) {
+        boolean pendingRequest = pendingRevChange(record.getNcId());
+        String ncNumber = pendingRequest ? record.getNcNumber() : normalizeNumber(request.ncNumber());
+        if (!pendingRequest && ncMasterRepository.existsByNcNumberIgnoreCaseAndNcIdNot(ncNumber, id)) {
             throw new NcNumberExistsException(ncNumber);
         }
         boolean usedOnQuote = quoteCount(record.getNcId()) > 0;
@@ -134,7 +173,7 @@ public class NcMasterService {
         String pcbaPartNumber = record.getPcbaPartNumber();
         String pcbaRev = record.getPcbaRev();
         applyRequest(record, request, ncNumber);
-        if (usedOnQuote) {
+        if (usedOnQuote || pendingRequest) {
             record.setPcbPartNumber(pcbPartNumber);
             record.setPcbRev(pcbRev);
             record.setPcbaPartNumber(pcbaPartNumber);
@@ -142,7 +181,20 @@ public class NcMasterService {
         }
         NcMaster saved = ncMasterRepository.save(record);
         String pcbaNotes = syncPcbaNotes(saved.getPcbaPartNumber(), request.pcbaNotes());
-        return toResponse(saved, pcbaNotes, quoteCount(saved.getNcId()));
+        return toResponse(saved, pcbaNotes, quoteCount(saved.getNcId()), pendingRevChange(saved.getNcId()));
+    }
+
+    private static NcPartMatchResponse match(NcMaster record, String partNumber, String rev, String query, boolean pendingRevChange) {
+        if (partNumber == null || partNumber.isBlank()) {
+            return null;
+        }
+        return new NcPartMatchResponse(
+                record.getNcId(),
+                record.getNcNumber(),
+                partNumber,
+                rev,
+                PartNumberSimilarity.percent(query, partNumber),
+                pendingRevChange);
     }
 
     private void applyRequest(NcMaster record, NcMasterRequest request, String ncNumber) {
@@ -208,7 +260,11 @@ public class NcMasterService {
         return (int) quoteRepository.countActiveByNcId(ncId);
     }
 
-    private NcMasterResponse toResponse(NcMaster record, String pcbaNotes, int quoteCount) {
+    private boolean pendingRevChange(Long ncId) {
+        return ncId != null && revChangeRequests.existsByNcIdAndStatus(ncId, RevChangeRequest.WAITING_APPROVAL);
+    }
+
+    private NcMasterResponse toResponse(NcMaster record, String pcbaNotes, int quoteCount, boolean pendingRevChange) {
         return new NcMasterResponse(
                 record.getNcId(),
                 record.getNcNumber(),
@@ -222,7 +278,8 @@ public class NcMasterService {
                 record.getCreatedBy(),
                 record.getCreatedByUserId(),
                 record.getCreatedAt(),
-                quoteCount
+                quoteCount,
+                pendingRevChange
         );
     }
 

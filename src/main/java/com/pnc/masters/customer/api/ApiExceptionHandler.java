@@ -30,6 +30,9 @@ import com.pnc.masters.pcbinventory.api.PcbInventoryValidationException;
 import com.pnc.masters.ncmaster.api.NcMasterValidationException;
 import com.pnc.masters.ncmaster.api.NcNumberExistsException;
 import com.pnc.masters.quote.api.QuoteLockedException;
+import com.pnc.masters.revchange.api.RevChangeForbiddenException;
+import com.pnc.masters.revchange.api.RevChangeNotFoundException;
+import com.pnc.masters.revchange.api.RevChangeValidationException;
 import com.pnc.masters.quote.api.QuoteNotFoundException;
 import com.pnc.masters.quote.api.QuoteNumberExistsException;
 import com.pnc.masters.quote.api.QuoteValidationException;
@@ -109,6 +112,21 @@ public class ApiExceptionHandler {
     @ExceptionHandler(NcMasterValidationException.class)
     public ResponseEntity<Map<String, Object>> handleNcMasterValidation(NcMasterValidationException exception) {
         return response(HttpStatus.BAD_REQUEST, exception.getMessage(), Map.of());
+    }
+
+    @ExceptionHandler(RevChangeNotFoundException.class)
+    public ResponseEntity<Map<String, Object>> handleRevChangeNotFound(RevChangeNotFoundException exception) {
+        return response(HttpStatus.NOT_FOUND, exception.getMessage(), Map.of());
+    }
+
+    @ExceptionHandler(RevChangeValidationException.class)
+    public ResponseEntity<Map<String, Object>> handleRevChangeValidation(RevChangeValidationException exception) {
+        return response(HttpStatus.BAD_REQUEST, exception.getMessage(), Map.of());
+    }
+
+    @ExceptionHandler(RevChangeForbiddenException.class)
+    public ResponseEntity<Map<String, Object>> handleRevChangeForbidden(RevChangeForbiddenException exception) {
+        return response(HttpStatus.FORBIDDEN, exception.getMessage(), Map.of());
     }
 
     @ExceptionHandler(QuoteNotFoundException.class)

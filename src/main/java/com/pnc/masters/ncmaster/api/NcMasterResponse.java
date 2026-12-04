@@ -15,6 +15,7 @@ public record NcMasterResponse(
         String createdBy,
         Long createdByUserId,
         LocalDateTime createdAt,
-        int quoteCount
+        int quoteCount,
+        boolean pendingRevChange
 ) {
 }

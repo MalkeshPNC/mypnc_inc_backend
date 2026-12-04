@@ -7,6 +7,7 @@ import com.pnc.masters.configuration.SubConfigTypeRepository;
 import com.pnc.masters.document.DocumentProperties;
 import com.pnc.masters.document.DocumentStorage;
 import com.pnc.masters.notification.AppNotifier;
+import com.pnc.masters.revchange.RevChangeRequestRepository;
 import com.pnc.masters.security.AppUser;
 import com.pnc.masters.security.AppUserRepository;
 import com.pnc.masters.security.EmployeeGroupMemberRepository;
@@ -22,12 +23,14 @@ import com.pnc.masters.task.TaskGroupRepository;
 import com.pnc.masters.task.TaskLog;
 import com.pnc.masters.task.TaskLogRepository;
 import com.pnc.masters.task.TaskRepository;
+import com.pnc.masters.task.TaskReviewer;
 import com.pnc.masters.task.TaskReviewerRepository;
 import com.pnc.masters.task.api.TaskCreateRequest;
 import com.pnc.masters.task.api.TaskProgressRequest;
 import com.pnc.masters.task.api.TaskUpdateRequest;
 import com.pnc.masters.task.api.TaskValidationException;
 import org.junit.jupiter.api.BeforeEach;
+import org.springframework.context.ApplicationEventPublisher;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
@@ -85,6 +88,10 @@ class TaskServiceTest {
     private AppNotifier notifier;
     @Mock
     private TaskLogRepository taskLogs;
+    @Mock
+    private ApplicationEventPublisher events;
+    @Mock
+    private RevChangeRequestRepository revChangeRequests;
 
     private TaskService service;
 
@@ -105,7 +112,9 @@ class TaskServiceTest {
                 new DocumentProperties(),
                 notifier,
                 taskLogs,
-                Clock.fixed(NOW, ZoneOffset.UTC));
+                Clock.fixed(NOW, ZoneOffset.UTC),
+                events,
+                revChangeRequests);
     }
 
     @Test
@@ -137,7 +146,7 @@ class TaskServiceTest {
     }
 
     @Test
-    void developmentAssigneesHaveNoStatus() {
+    void developmentAssigneesStartAtCreated() {
         SubConfigType type = new SubConfigType();
         type.setTypeId(1L);
         type.setTypeName("Task types");
@@ -161,18 +170,19 @@ class TaskServiceTest {
         assertThat(response.jobNumber()).isEqualTo("J-1");
         ArgumentCaptor<TaskAssignee> saved = ArgumentCaptor.forClass(TaskAssignee.class);
         verify(assignees).save(saved.capture());
-        assertThat(saved.getValue().getStatus()).isNull();
+        assertThat(saved.getValue().getStatus()).isEqualTo(Task.CREATED);
         assertThat(saved.getValue().getUserId()).isEqualTo(9L);
     }
 
     @Test
-    void leavingDevelopmentKeepsEachPersonOnTheTaskStatus() {
+    void changingTheTaskTypeLeavesEachPersonsStatus() {
         Task existing = task(7L, "Build");
         existing.setTaskType("DEVELOPMENT");
         existing.setStatus(Task.IN_PROCESS);
         TaskAssignee row = new TaskAssignee();
         row.setTaskId(7L);
         row.setUserId(9L);
+        row.setStatus(Task.REVIEW);
         SubConfigType type = new SubConfigType();
         type.setTypeId(1L);
         type.setTypeName("Task types");
@@ -189,7 +199,7 @@ class TaskServiceTest {
                 null, null, "Quality", null, null, null, null, null, false, null, false, null, false, null, null, null, false));
 
         assertThat(existing.getStatus()).isEqualTo(Task.IN_PROCESS);
-        assertThat(row.getStatus()).isEqualTo(Task.IN_PROCESS);
+        assertThat(row.getStatus()).isEqualTo(Task.REVIEW);
     }
 
     @Test
@@ -247,6 +257,61 @@ class TaskServiceTest {
         assertThat(logged.getValue().getOldValue()).isEqualTo("Created");
         assertThat(logged.getValue().getNewValue()).isEqualTo("In Process");
         assertThat(logged.getValue().getUserId()).isEqualTo(9L);
+        assertThat(existing.getStatus()).isEqualTo(Task.CREATED);
+    }
+
+    @Test
+    void oneAssigneeMoveLeavesTheTaskAndTheOtherAssignee() {
+        Task existing = task(7L, "Check");
+        TaskAssignee mine = assignee(7L, 9L, Task.CREATED);
+        TaskAssignee other = assignee(7L, 4L, Task.REVIEW);
+        when(tasks.findById(7L)).thenReturn(Optional.of(existing));
+        when(tasks.save(existing)).thenReturn(existing);
+        when(assignees.findByTaskIdAndUserId(7L, 9L)).thenReturn(Optional.of(mine));
+        when(users.findAllById(any())).thenReturn(List.of());
+
+        service.progress(7L, 9L, new TaskProgressRequest(Task.IN_PROCESS, null, false));
+
+        assertThat(mine.getStatus()).isEqualTo(Task.IN_PROCESS);
+        assertThat(other.getStatus()).isEqualTo(Task.REVIEW);
+        assertThat(existing.getStatus()).isEqualTo(Task.CREATED);
+        verify(assignees).save(mine);
+        verify(assignees, never()).save(other);
+    }
+
+    @Test
+    void aReviewerMoveLeavesTheTaskStatus() {
+        Task existing = task(7L, "Check");
+        TaskReviewer reviewer = new TaskReviewer();
+        reviewer.setTaskId(7L);
+        reviewer.setUserId(9L);
+        reviewer.setStatus(Task.CREATED);
+        when(tasks.findById(7L)).thenReturn(Optional.of(existing));
+        when(tasks.save(existing)).thenReturn(existing);
+        when(assignees.findByTaskIdAndUserId(7L, 9L)).thenReturn(Optional.empty());
+        when(reviewers.findByTaskIdAndUserId(7L, 9L)).thenReturn(Optional.of(reviewer));
+        when(users.findAllById(any())).thenReturn(List.of());
+
+        service.progress(7L, 9L, new TaskProgressRequest(Task.DONE, null, false));
+
+        assertThat(reviewer.getStatus()).isEqualTo(Task.DONE);
+        assertThat(existing.getStatus()).isEqualTo(Task.CREATED);
+    }
+
+    @Test
+    void aSharedStatusChangeIsIgnoredOnceSomeoneIsAssigned() {
+        Task existing = task(7L, "Check");
+        TaskAssignee row = assignee(7L, 9L, Task.CREATED);
+        when(tasks.findById(7L)).thenReturn(Optional.of(existing));
+        when(tasks.save(existing)).thenReturn(existing);
+        when(assignees.findByTaskIdOrderByUserIdAsc(7L)).thenReturn(List.of(row));
+        when(users.findAllById(any())).thenReturn(List.of());
+
+        var response = service.update(7L, 3L, new TaskUpdateRequest(
+                null, null, null, null, null, null, Task.IN_PROCESS, null, false, null, false, null, false, null, null, null, false));
+
+        assertThat(response.status()).isEqualTo(Task.CREATED);
+        assertThat(row.getStatus()).isEqualTo(Task.CREATED);
     }
 
     @Test
@@ -291,6 +356,29 @@ class TaskServiceTest {
     }
 
     @Test
+    void reminderSkipsAPersonWhoIsDoneAndAnUnassignedDoneTask() {
+        Task open = task(7L, "Check the fixture");
+        open.setReminderDate(LocalDate.of(2026, 10, 26));
+        Task done = task(8L, "Finished");
+        done.setStatus(Task.DONE);
+        done.setReminderDate(LocalDate.of(2026, 10, 26));
+        when(tasks.findRemindersDue(LocalDate.of(2026, 10, 26))).thenReturn(List.of(open, done));
+        when(tasks.save(any(Task.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        TaskAssignee assignee = assignee(7L, 9L, Task.DONE);
+        when(assignees.findByTaskIdIn(List.of(7L, 8L))).thenReturn(List.of(assignee));
+
+        service.sendDueReminders();
+
+        verify(notifier).notifyUsers(
+                eq(List.of(3L)),
+                eq("task-reminder"),
+                eq("Task reminder"),
+                eq("Check the fixture is due 26 Oct 2026."),
+                eq("/tasks"));
+        verify(notifier, never()).notifyUsers(eq(List.of(3L)), eq("task-reminder"), eq("Task reminder"), eq("Finished is due 26 Oct 2026."), eq("/tasks"));
+    }
+
+    @Test
     void jobGroupAndNcChangesAreLogged() {
         Task existing = task(7L, "Keep me");
         existing.setJobNumber("J-1");
@@ -330,23 +418,20 @@ class TaskServiceTest {
     }
 
     @Test
-    void anAssigneeOnADevelopmentTaskCanCommentButNotSetStatus() {
+    void anAssigneeOnADevelopmentTaskCanSetTheirOwnStatus() {
         Task existing = task(7L, "Build");
         existing.setTaskType("DEVELOPMENT");
-        TaskAssignee row = new TaskAssignee();
-        row.setTaskId(7L);
-        row.setUserId(9L);
+        TaskAssignee row = assignee(7L, 9L, Task.CREATED);
         when(tasks.findById(7L)).thenReturn(Optional.of(existing));
         when(tasks.save(existing)).thenReturn(existing);
         when(assignees.findByTaskIdAndUserId(7L, 9L)).thenReturn(Optional.of(row));
+        when(users.findAllById(any())).thenReturn(List.of());
 
-        assertThatThrownBy(() -> service.progress(7L, 9L, new TaskProgressRequest(Task.DONE, "Noted", true)))
-                .isInstanceOf(TaskValidationException.class);
+        service.progress(7L, 9L, new TaskProgressRequest(Task.DONE, "Noted", true));
 
-        service.progress(7L, 9L, new TaskProgressRequest(null, "Looks good", true));
-
-        assertThat(row.getComment()).isEqualTo("Looks good");
-        assertThat(row.getStatus()).isNull();
+        assertThat(row.getStatus()).isEqualTo(Task.DONE);
+        assertThat(row.getComment()).isEqualTo("Noted");
+        assertThat(existing.getStatus()).isEqualTo(Task.CREATED);
     }
 
     @Test
@@ -404,6 +489,28 @@ class TaskServiceTest {
     }
 
     @Test
+    void filesStayOnceAnAssigneeOrReviewerLeavesCreated() {
+        Task existing = task(7L, "Keep me");
+        TaskAssignee assignee = assignee(7L, 9L, Task.IN_PROCESS);
+        when(tasks.findById(7L)).thenReturn(Optional.of(existing));
+        when(assignees.findByTaskIdOrderByUserIdAsc(7L)).thenReturn(List.of(assignee));
+
+        assertThatThrownBy(() -> service.deleteFile(7L, 3L, 4L))
+                .isInstanceOf(TaskValidationException.class)
+                .hasMessage("Files can only be removed while the task is Created.");
+
+        TaskReviewer reviewer = new TaskReviewer();
+        reviewer.setStatus(Task.REVIEW);
+        when(assignees.findByTaskIdOrderByUserIdAsc(7L)).thenReturn(List.of());
+        when(reviewers.findByTaskIdOrderByUserIdAsc(7L)).thenReturn(List.of(reviewer));
+
+        assertThatThrownBy(() -> service.deleteFile(7L, 3L, 4L))
+                .isInstanceOf(TaskValidationException.class)
+                .hasMessage("Files can only be removed while the task is Created.");
+        verify(files, never()).delete(any());
+    }
+
+    @Test
     void rejectsAFileOverTenMegabytes() {
         when(tasks.findById(7L)).thenReturn(Optional.of(task(7L, "Keep me")));
         MockMultipartFile oversized = new MockMultipartFile("file", "drawing.pdf", "application/pdf", new byte[] {1}) {
@@ -423,6 +530,14 @@ class TaskServiceTest {
         when(users.findByEnabledTrueOrderByDisplayNameAsc()).thenReturn(List.of(user(9L, "Sam"), user(3L, "Alex")));
 
         assertThat(service.people()).extracting(person -> person.displayName()).containsExactly("Sam", "Alex");
+    }
+
+    private static TaskAssignee assignee(Long taskId, Long userId, String status) {
+        TaskAssignee row = new TaskAssignee();
+        row.setTaskId(taskId);
+        row.setUserId(userId);
+        row.setStatus(status);
+        return row;
     }
 
     private static Task task(Long id, String title) {

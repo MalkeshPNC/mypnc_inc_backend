@@ -1,6 +1,7 @@
 package com.pnc.masters.ncmaster;
 
 import com.pnc.masters.ncmaster.api.NcMasterNotFoundException;
+import com.pnc.masters.ncmaster.api.NcMasterValidationException;
 import com.pnc.masters.ncmaster.api.NcMasterRequest;
 import com.pnc.masters.ncmaster.api.NcNumberExistsException;
 import com.pnc.masters.quote.Quote;
@@ -231,10 +232,52 @@ class NcMasterServiceTest {
     }
 
     @Test
+    void similarKeepsTheClosestPartNumbersAndDropsAWeakMatch() {
+        NcMaster exact = nc("NC-100", 1L, "PCB-1234", "A");
+        NcMaster separators = nc("NC-200", 2L, "pcb 1234", "B");
+        NcMaster near = nc("NC-300", 3L, "PCB1235", "C");
+        NcMaster weak = nc("NC-400", 4L, "XYZ9999", "D");
+        NcMaster self = nc("NC-500", 5L, "PCB-1234", "E");
+        when(ncMasterRepository.findAllByOrderByCreatedAtDesc()).thenReturn(List.of(exact, separators, near, weak, self));
+
+        var matches = service.similar("pcb", "PCB-1234", 5L);
+
+        assertThat(matches).extracting(match -> match.ncNumber()).containsExactly("NC-100", "NC-200", "NC-300");
+        assertThat(matches.get(0).percent()).isEqualTo(100);
+        assertThat(matches.get(1).percent()).isEqualTo(100);
+        assertThat(matches.get(2).percent()).isEqualTo(86);
+        assertThat(matches).noneMatch(match -> match.ncId().equals(5L));
+        assertThat(matches).noneMatch(match -> match.percent() < PartNumberSimilarity.MIN_PERCENT);
+    }
+
+    @Test
+    void similarIgnoresAShortQuery() {
+        var matches = service.similar("pcba", "AB", null);
+
+        assertThat(matches).isEmpty();
+        verify(ncMasterRepository, never()).findAllByOrderByCreatedAtDesc();
+    }
+
+    @Test
+    void similarRejectsAnUnknownField() {
+        assertThatThrownBy(() -> service.similar("notes", "PCB-1234", null))
+                .isInstanceOf(NcMasterValidationException.class);
+    }
+
+    @Test
     void findByNumberRejectsAnUnknownNumber() {
         when(ncMasterRepository.findByNcNumberIgnoreCase("NC-404")).thenReturn(Optional.empty());
 
         assertThatThrownBy(() -> service.findByNumber("nc-404"))
                 .isInstanceOf(NcMasterNotFoundException.class);
+    }
+
+    private static NcMaster nc(String number, long id, String pcbPartNumber, String pcbRev) {
+        NcMaster record = new NcMaster();
+        record.setNcId(id);
+        record.setNcNumber(number);
+        record.setPcbPartNumber(pcbPartNumber);
+        record.setPcbRev(pcbRev);
+        return record;
     }
 }

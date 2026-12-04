@@ -2,6 +2,7 @@ package com.pnc.masters.ncmaster;
 
 import com.pnc.masters.ncmaster.api.NcMasterRequest;
 import com.pnc.masters.ncmaster.api.NcMasterResponse;
+import com.pnc.masters.ncmaster.api.NcPartMatchResponse;
 import com.pnc.masters.quote.api.QuoteLinkResponse;
 import com.pnc.masters.ncmaster.api.NcNumberAvailabilityResponse;
 import com.pnc.masters.ncmaster.api.PcbaNoteLookupResponse;
@@ -52,6 +53,15 @@ public class NcMasterController {
     @GetMapping("/pcba-notes")
     public PcbaNoteLookupResponse pcbaNotes(@RequestParam String partNumber) {
         return ncMasterService.lookupPcbaNote(partNumber);
+    }
+
+    @GetMapping("/similar")
+    public List<NcPartMatchResponse> similar(
+            @RequestParam String field,
+            @RequestParam String partNumber,
+            @RequestParam(required = false) Long excludeNcId
+    ) {
+        return ncMasterService.similar(field, partNumber, excludeNcId);
     }
 
     @PostMapping

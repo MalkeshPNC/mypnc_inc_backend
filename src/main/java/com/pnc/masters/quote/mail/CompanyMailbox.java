@@ -66,6 +66,35 @@ public class CompanyMailbox implements QuoteMailbox {
         }
     }
 
+    public void sendPlain(String to, String subject, String body) {
+        if (!settings.isConfigured()) {
+            throw new IllegalStateException("Mail is not configured.");
+        }
+        if (to == null || to.isBlank()) {
+            throw new IllegalStateException("Email address is required.");
+        }
+        JavaMailSenderImpl mail = sender();
+        try {
+            MimeMessage mime = mail.createMimeMessage();
+            MimeMessageHelper helper = new MimeMessageHelper(mime, false, StandardCharsets.UTF_8.name());
+            String fromName = settings.getFromName() == null || settings.getFromName().isBlank()
+                    ? settings.getFromAddress()
+                    : settings.getFromName().trim();
+            helper.setFrom(new InternetAddress(settings.getFromAddress().trim(), fromName, StandardCharsets.UTF_8.name()));
+            helper.setTo(to.trim());
+            helper.setSubject(subject == null ? "" : subject);
+            helper.setText(body == null ? "" : body, false);
+            mail.send(mime);
+        } catch (RuntimeException exception) {
+            throw exception;
+        } catch (Exception exception) {
+            String detail = exception.getMessage();
+            throw new IllegalStateException(
+                    detail == null || detail.isBlank() ? "The email could not be sent." : detail,
+                    exception);
+        }
+    }
+
     private JavaMailSenderImpl sender() {
         JavaMailSenderImpl mail = new JavaMailSenderImpl();
         mail.setHost(settings.getSmtpHost().trim());

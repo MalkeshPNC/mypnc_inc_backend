@@ -50,6 +50,22 @@ public final class ModuleAccessPolicy {
         if (uri.startsWith("/api/v1/pcb-inventory")) {
             return AccessDecision.module("QUOTE", isWrite(http) ? ModuleAccessLevel.WRITE : ModuleAccessLevel.READ);
         }
+        if (uri.startsWith("/api/v1/nc-rev-change-requests")) {
+            if (uri.matches("/api/v1/nc-rev-change-requests/by-task/\\d+")) {
+                return AccessDecision.open();
+            }
+            if (uri.matches("/api/v1/nc-rev-change-requests/by-nc/\\d+")
+                    || "/api/v1/nc-rev-change-requests/history".equals(uri)) {
+                return AccessDecision.module("QUOTE", ModuleAccessLevel.READ);
+            }
+            if ("POST".equals(http) && uri.matches("/api/v1/nc-rev-change-requests/\\d+/decision")) {
+                return AccessDecision.open();
+            }
+            if (!isWrite(http) || uri.endsWith("/created-nc")) {
+                return AccessDecision.superAdmin();
+            }
+            return AccessDecision.module("QUOTE", ModuleAccessLevel.WRITE);
+        }
         if (uri.startsWith("/api/v1/quotes") || uri.startsWith("/api/v1/nc-masters")) {
             return AccessDecision.module("QUOTE", isWrite(http) ? ModuleAccessLevel.WRITE : ModuleAccessLevel.READ);
         }
