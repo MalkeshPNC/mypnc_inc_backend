@@ -133,7 +133,7 @@ public class TaskService {
 
     @Transactional(readOnly = true)
     public List<TaskResponse> list() {
-        return respond(tasks.findAllByOrderByUpdatedAtDescTaskIdDesc());
+        return respond(tasks.findAllByOrderByUpdatedAtDescTaskIdDesc(), false);
     }
 
     @Transactional(readOnly = true)
@@ -141,10 +141,19 @@ public class TaskService {
         if (qid == null) {
             return List.of();
         }
-        return respond(tasks.findByQidOrderByCreatedAtDescTaskIdDesc(qid));
+        return respond(tasks.findByQidOrderByCreatedAtDescTaskIdDesc(qid), false);
+    }
+
+    @Transactional(readOnly = true)
+    public TaskResponse get(Long taskId) {
+        return respond(List.of(requireTask(taskId)), true).getFirst();
     }
 
     private List<TaskResponse> respond(List<Task> rows) {
+        return respond(rows, true);
+    }
+
+    private List<TaskResponse> respond(List<Task> rows, boolean includeFiles) {
         if (rows.isEmpty()) {
             return List.of();
         }
@@ -171,8 +180,20 @@ public class TaskService {
             groupIds.add(link.getGroupId());
         }
         Map<Long, List<TaskFileResponse>> filesByTask = new HashMap<>();
-        for (TaskFile file : files.findByTaskIdInOrderByFileIdAsc(taskIds)) {
-            filesByTask.computeIfAbsent(file.getTaskId(), key -> new ArrayList<>()).add(fileResponse(file));
+        Map<Long, Integer> fileCounts = new HashMap<>();
+        if (includeFiles) {
+            for (TaskFile file : files.findByTaskIdInOrderByFileIdAsc(taskIds)) {
+                filesByTask.computeIfAbsent(file.getTaskId(), key -> new ArrayList<>()).add(fileResponse(file));
+            }
+        } else {
+            List<Object[]> counted = files.countByTaskId(taskIds);
+            if (counted != null) {
+                for (Object[] row : counted) {
+                    if (row[0] instanceof Number id && row[1] instanceof Number count) {
+                        fileCounts.put(id.longValue(), count.intValue());
+                    }
+                }
+            }
         }
         Map<Long, String> names = names(userIds);
         Map<Long, String> groupNames = groupNames(groupIds);
@@ -184,7 +205,10 @@ public class TaskService {
                         reviewersByTask.getOrDefault(row.getTaskId(), List.of()),
                         groupsByTask.getOrDefault(row.getTaskId(), List.of()),
                         groupNames,
-                        filesByTask.getOrDefault(row.getTaskId(), List.of())))
+                        filesByTask.getOrDefault(row.getTaskId(), List.of()),
+                        includeFiles
+                                ? filesByTask.getOrDefault(row.getTaskId(), List.of()).size()
+                                : fileCounts.getOrDefault(row.getTaskId(), 0)))
                 .toList();
     }
 
@@ -263,7 +287,7 @@ public class TaskService {
         if (request.description() != null) {
             task.setDescription(cleanText(request.description(), DESCRIPTION_LIMIT));
         }
-        if (request.taskType() != null) {
+        if (request.taskType() != null && !revChangeRequests.existsByTaskId(task.getTaskId())) {
             task.setTaskType(cleanType(request.taskType(), task.getTaskType()));
         }
         if (request.priority() != null) {
@@ -774,7 +798,7 @@ public class TaskService {
         List<TaskFileResponse> attached = files.findByTaskIdOrderByFileIdAsc(task.getTaskId()).stream()
                 .map(TaskService::fileResponse)
                 .toList();
-        return toResponse(task, names(userIds), people, reviewerRows, links, groupNames(groupIds), attached);
+        return toResponse(task, names(userIds), people, reviewerRows, links, groupNames(groupIds), attached, attached.size());
     }
 
     private TaskResponse toResponse(Task task,
@@ -783,7 +807,8 @@ public class TaskService {
                                     List<TaskReviewer> reviewerRows,
                                     List<TaskGroupLink> links,
                                     Map<Long, String> groupNames,
-                                    List<TaskFileResponse> attached) {
+                                    List<TaskFileResponse> attached,
+                                    int fileCount) {
         List<TaskAssigneeResponse> assigneeResponses = new ArrayList<>();
         for (TaskAssignee person : people) {
             assigneeResponses.add(new TaskAssigneeResponse(
@@ -829,7 +854,8 @@ public class TaskService {
                 task.getUpdatedAt(),
                 assigneeResponses,
                 groupResponses,
-                attached);
+                attached,
+                fileCount);
     }
 
     private void logChange(Long taskId, Long userId, String field, String oldValue, String newValue) {

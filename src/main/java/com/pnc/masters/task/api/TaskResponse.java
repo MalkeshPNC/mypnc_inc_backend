@@ -22,6 +22,7 @@ public record TaskResponse(
         LocalDateTime updatedAt,
         List<TaskAssigneeResponse> assignees,
         List<TaskGroupResponse> groups,
-        List<TaskFileResponse> files
+        List<TaskFileResponse> files,
+        int fileCount
 ) {
 }

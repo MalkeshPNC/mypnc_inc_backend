@@ -19,6 +19,8 @@ public class QuoteEmailOutbox {
     public static final String SENDING = "sending";
     public static final String SENT = "sent";
     public static final String FAILED = "failed";
+    public static final String KIND_QUOTE = "quote";
+    public static final String KIND_FEEDBACK = "feedback";
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
@@ -57,6 +59,9 @@ public class QuoteEmailOutbox {
     @Column(nullable = false, length = 16)
     private String status;
 
+    @Column(name = "email_kind", nullable = false, length = 16)
+    private String emailKind = KIND_QUOTE;
+
     @Column(name = "error_message", length = 500)
     private String errorMessage;
 
@@ -94,6 +99,8 @@ public class QuoteEmailOutbox {
     public void setPdfContent(byte[] pdfContent) { this.pdfContent = pdfContent; }
     public String getStatus() { return status; }
     public void setStatus(String status) { this.status = status; }
+    public String getEmailKind() { return emailKind == null || emailKind.isBlank() ? KIND_QUOTE : emailKind; }
+    public void setEmailKind(String emailKind) { this.emailKind = emailKind; }
     public String getErrorMessage() { return errorMessage; }
     public void setErrorMessage(String errorMessage) { this.errorMessage = errorMessage; }
     public LocalDateTime getCreatedAt() { return createdAt; }

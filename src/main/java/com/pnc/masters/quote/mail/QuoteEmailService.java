@@ -123,6 +123,7 @@ public class QuoteEmailService {
         if (QuoteEmailHtml.isBlank(html)) {
             throw new QuoteValidationException("Enter a message.");
         }
+        String kind = emailKind(request.kind());
         boolean includePdf = request.includePdf();
         byte[] pdf = includePdf ? readStored(quote) : null;
         List<QuoteEmailFile> notes = includePdf ? pNotesFor(quote) : List.of();
@@ -138,12 +139,28 @@ public class QuoteEmailService {
         row.setAttachmentName(includePdf ? QuotePdfNames.fileName(quote.getQuoteNumber(), quote.getQid()) : "");
         row.setPdfContent(pdf);
         row.setStatus(QuoteEmailOutbox.QUEUED);
+        row.setEmailKind(kind);
         row.setCreatedAt(LocalDateTime.now(clock));
         QuoteEmailOutbox saved = outbox.save(row);
         for (QuoteEmailFile file : notes) {
             file.setOutboxId(saved.getId());
             emailFiles.save(file);
         }
+        if (QuoteEmailOutbox.KIND_FEEDBACK.equals(kind)) {
+            quote.setFeedback(true);
+            quote.setFeedbackAt(LocalDateTime.now(clock));
+            quotes.save(quote);
+        }
+    }
+
+    static String emailKind(String kind) {
+        if (kind == null || kind.isBlank() || QuoteEmailOutbox.KIND_QUOTE.equalsIgnoreCase(kind.trim())) {
+            return QuoteEmailOutbox.KIND_QUOTE;
+        }
+        if (QuoteEmailOutbox.KIND_FEEDBACK.equalsIgnoreCase(kind.trim())) {
+            return QuoteEmailOutbox.KIND_FEEDBACK;
+        }
+        throw new QuoteValidationException("Choose a quote email or a feedback email.");
     }
 
     /** PNC Notes and Labor Only share the p_notes files, and those travel with the quote PDF. */
@@ -228,7 +245,8 @@ public class QuoteEmailService {
                 row.getSentAt(),
                 sender == null ? null : sender.getUserId(),
                 sender == null ? null : sender.getDisplayName(),
-                sender == null ? null : sender.getEmail());
+                sender == null ? null : sender.getEmail(),
+                row.getEmailKind());
     }
 
     private List<QuoteEmailSenderResponse> senderChoices() {
@@ -262,7 +280,8 @@ public class QuoteEmailService {
                 row.getSentAt(),
                 sender == null ? null : sender.getUserId(),
                 sender == null ? null : sender.getDisplayName(),
-                sender == null ? null : sender.getEmail());
+                sender == null ? null : sender.getEmail(),
+                row.getEmailKind());
     }
 
     private boolean isSuperAdmin(Long userId) {
@@ -278,6 +297,7 @@ public class QuoteEmailService {
             return;
         }
         String route = "/quote-systems/quotes/" + row.getQuoteId() + "/pdf";
+        String label = QuoteEmailOutbox.KIND_FEEDBACK.equals(row.getEmailKind()) ? "Feedback email" : "Quote email";
         try {
             row.setExtraFiles(emailFiles.findByOutboxIdOrderByFileIdAsc(row.getId()));
             mailbox.send(row);
@@ -285,16 +305,16 @@ public class QuoteEmailService {
             notifier.notifyUsers(
                     List.of(row.getUserId()),
                     "quote-email",
-                    "Quote email sent to " + row.getRecipients(),
+                    label + " sent to " + row.getRecipients(),
                     "Sent: " + row.getSubject(),
                     route);
         } catch (RuntimeException exception) {
             String message = exception.getMessage();
             if (message == null || message.isBlank()) {
-                message = "The quote email could not be sent.";
+                message = "The " + label.toLowerCase() + " could not be sent.";
             }
             finish(row, QuoteEmailOutbox.FAILED, message);
-            notifier.notifyUsers(List.of(row.getUserId()), "quote-email", "Quote email failed", message, route);
+            notifier.notifyUsers(List.of(row.getUserId()), "quote-email", label + " failed", message, route);
         }
     }
 

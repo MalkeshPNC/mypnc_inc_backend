@@ -60,6 +60,8 @@ public record QuoteResponse(
         QuoteLockResponse lock,
         int familySize,
         List<String> attachmentCategories,
-        List<QuoteContactResponse> contacts
+        List<QuoteContactResponse> contacts,
+        String recurringCharges,
+        LocalDateTime feedbackAt
 ) {
 }

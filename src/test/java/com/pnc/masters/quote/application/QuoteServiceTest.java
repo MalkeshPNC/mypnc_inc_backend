@@ -3,6 +3,7 @@ package com.pnc.masters.quote.application;
 import com.pnc.masters.contact.Contact;
 import com.pnc.masters.contact.ContactRepository;
 import com.pnc.masters.customer.Customer;
+import com.pnc.masters.customer.CustomerRepository;
 import com.pnc.masters.ncmaster.NcMaster;
 import com.pnc.masters.ncmaster.NcMasterRepository;
 import com.pnc.masters.quote.Quote;
@@ -88,6 +89,9 @@ class QuoteServiceTest {
     @Mock
     private QuoteAttachmentRepository attachmentRepository;
 
+    @Mock
+    private CustomerRepository customerRepository;
+
     private QuoteService quoteService;
 
     @BeforeEach
@@ -107,7 +111,26 @@ class QuoteServiceTest {
         QuoteLockService lockService = new QuoteLockService(lockRepository, userRepository, properties);
         return new QuoteService(
                 quoteRepository, historyRepository, lockService, userRepository, ncMasterRepository, contactRepository,
-                attachmentRepository, clock);
+                attachmentRepository, customerRepository, new QuoteReportService(quoteRepository, customerRepository), clock);
+    }
+
+    @Test
+    void dashboardCountsThisMonthWithoutLoadingEveryQuote() {
+        when(quoteRepository.countActiveCreatedBetween(LocalDate.of(2026, 10, 1), LocalDate.of(2026, 11, 1))).thenReturn(4L);
+        when(quoteRepository.countActiveReceivedBetween(LocalDate.of(2026, 10, 1), LocalDate.of(2026, 11, 1))).thenReturn(2L);
+        when(customerRepository.countAddedBetween(any(), any())).thenReturn(3L);
+        when(quoteRepository.findOpen()).thenReturn(List.of());
+
+        var dashboard = quoteService.dashboard(7L, false);
+
+        assertThat(dashboard.quotesThisMonth()).isEqualTo(4);
+        assertThat(dashboard.ordersThisMonth()).isEqualTo(2);
+        assertThat(dashboard.newCustomers()).isEqualTo(3);
+        assertThat(dashboard.includeReports()).isFalse();
+        assertThat(dashboard.allWon()).isEqualByComparingTo("0");
+        assertThat(dashboard.openQuotes()).isEmpty();
+        verify(quoteRepository, never()).findAllByIsDeletedFalseOrderByCreatedAtDesc();
+        verify(quoteRepository, never()).findForReport(any(), any());
     }
 
     @Test
@@ -516,7 +539,7 @@ class QuoteServiceTest {
                 "2026NC-100", null, null, null, null, null, null, null, null, null, null, null, null,
                 null, null, null, null, null, null, null, null, null, null, null, null, null,
                 false, false, false, false, false, false, false, null, null, null,
-                false, null, null, null, false, null, null, null, null, null, null, null, null
+                false, null, null, null, false, null, null, null, null, null, null, null, null, null
         );
 
         assertThatThrownBy(() -> quoteService.create(withoutDate, 7L))
@@ -1225,6 +1248,8 @@ class QuoteServiceTest {
         existing.setItarc(true);
         existing.setBerryc(true);
         existing.setSamsReview(true);
+        existing.setFeedback(true);
+        existing.setFeedbackAt(LocalDateTime.of(2026, 12, 8, 18, 32));
         when(quoteRepository.findAllByIsDeletedFalseOrderByCreatedAtDesc()).thenReturn(List.of(existing));
         when(lockRepository.findAllByQidIn(List.of(12L))).thenReturn(List.of());
 
@@ -1233,6 +1258,8 @@ class QuoteServiceTest {
         assertThat(summaries.get(0).itarc()).isTrue();
         assertThat(summaries.get(0).berryc()).isTrue();
         assertThat(summaries.get(0).samsReview()).isTrue();
+        assertThat(summaries.get(0).feedback()).isTrue();
+        assertThat(summaries.get(0).feedbackAt()).isEqualTo(LocalDateTime.of(2026, 12, 8, 18, 32));
     }
 
     @Test
@@ -1353,7 +1380,7 @@ class QuoteServiceTest {
                 BigDecimal.ONE, BigDecimal.ONE, BigDecimal.ONE, BigDecimal.ZERO, BigDecimal.ZERO,
                 BigDecimal.ONE, BigDecimal.ONE, "Service", BigDecimal.TEN,
                 BigDecimal.ONE, BigDecimal.ONE, BigDecimal.ONE, BigDecimal.ONE,
-                "comment", false, null
+                "comment", false, null, null
         );
     }
 
@@ -1370,7 +1397,7 @@ class QuoteServiceTest {
                 dec(pcbCost), dec(partsCost), dec(laborCost), dec(laborDiscount), dec(partMarkup),
                 null, null, null, dec(serviceCharge),
                 dec(pcbNre), null, null, null,
-                null, false, dec(commission)
+                null, false, dec(commission), null
         );
     }
 
@@ -1394,7 +1421,8 @@ class QuoteServiceTest {
                 base.faiReqPnc(), base.faiPcbWo(), base.faiPcbaWo(), base.faiHeadingPnc(),
                 base.faiReqAs9102(), base.faiPcbWith(), base.faiPcbaWith(), base.faiHeadingAs9102(),
                 base.quantities(), base.copyFromQid(),
-                base.assyQuotePerson(), base.pcbQuotePerson(), base.contacts()
+                base.assyQuotePerson(), base.pcbQuotePerson(), base.contacts(),
+                base.recurringCharges()
         );
     }
 
@@ -1417,7 +1445,8 @@ class QuoteServiceTest {
                 reqPnc, dec(pcbWo), dec(pcbaWo), headingPnc,
                 reqAs9102, dec(pcbWith), dec(pcbaWith), headingAs9102,
                 base.quantities(), base.copyFromQid(),
-                base.assyQuotePerson(), base.pcbQuotePerson(), base.contacts()
+                base.assyQuotePerson(), base.pcbQuotePerson(), base.contacts(),
+                base.recurringCharges()
         );
     }
 
@@ -1445,7 +1474,8 @@ class QuoteServiceTest {
                 base.faiReqPnc(), base.faiPcbWo(), base.faiPcbaWo(), base.faiHeadingPnc(),
                 base.faiReqAs9102(), base.faiPcbWith(), base.faiPcbaWith(), base.faiHeadingAs9102(),
                 base.quantities(), base.copyFromQid(),
-                base.assyQuotePerson(), base.pcbQuotePerson(), base.contacts()
+                base.assyQuotePerson(), base.pcbQuotePerson(), base.contacts(),
+                base.recurringCharges()
         );
     }
 
@@ -1466,7 +1496,8 @@ class QuoteServiceTest {
                 base.faiReqPnc(), base.faiPcbWo(), base.faiPcbaWo(), base.faiHeadingPnc(),
                 base.faiReqAs9102(), base.faiPcbWith(), base.faiPcbaWith(), base.faiHeadingAs9102(),
                 base.quantities(), base.copyFromQid(),
-                base.assyQuotePerson(), base.pcbQuotePerson(), base.contacts()
+                base.assyQuotePerson(), base.pcbQuotePerson(), base.contacts(),
+                base.recurringCharges()
         );
     }
 
@@ -1486,7 +1517,8 @@ class QuoteServiceTest {
                 base.faiReqPnc(), base.faiPcbWo(), base.faiPcbaWo(), base.faiHeadingPnc(),
                 base.faiReqAs9102(), base.faiPcbWith(), base.faiPcbaWith(), base.faiHeadingAs9102(),
                 base.quantities(), base.copyFromQid(),
-                base.assyQuotePerson(), base.pcbQuotePerson(), contacts
+                base.assyQuotePerson(), base.pcbQuotePerson(), contacts,
+                base.recurringCharges()
         );
     }
 
@@ -1566,6 +1598,7 @@ class QuoteServiceTest {
                 null,
                 quantities,
                 copyFromQid,
+                null,
                 null,
                 null,
                 null

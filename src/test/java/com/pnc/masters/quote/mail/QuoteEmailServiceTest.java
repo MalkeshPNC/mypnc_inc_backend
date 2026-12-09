@@ -26,6 +26,7 @@ import java.io.ByteArrayInputStream;
 import java.nio.file.NoSuchFileException;
 import java.time.Clock;
 import java.time.Instant;
+import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
@@ -111,6 +112,7 @@ class QuoteEmailServiceTest {
                 "sales@example.com",
                 "A100 Q-100",
                 "<p>Hello</p><script>alert(1)</script>",
+                null,
                 null));
 
         ArgumentCaptor<QuoteEmailOutbox> saved = ArgumentCaptor.forClass(QuoteEmailOutbox.class);
@@ -124,6 +126,7 @@ class QuoteEmailServiceTest {
         assertThat(row.getQuoteNumber()).isEqualTo("Q-100");
         assertThat(row.getFromAddress()).isEqualTo("quotes@example.com");
         assertThat(row.getPdfContent()).containsExactly(stored);
+        assertThat(row.getEmailKind()).isEqualTo(QuoteEmailOutbox.KIND_QUOTE);
         assertThat(row.getHtmlBody()).doesNotContain("script");
         assertThat(row.getHtmlBody()).contains("Hello");
         verify(quoteAttachments, never()).findByQidAndCategoryOrderByAttachmentIdAsc(any(), any());
@@ -147,7 +150,7 @@ class QuoteEmailServiceTest {
             return row;
         });
 
-        service.enqueue(4L, 9L, new QuoteEmailRequest("buyer@example.com", "", "A100 Q-100", "<p>Hello</p>", null));
+        service.enqueue(4L, 9L, new QuoteEmailRequest("buyer@example.com", "", "A100 Q-100", "<p>Hello</p>", null, null));
 
         ArgumentCaptor<QuoteEmailFile> saved = ArgumentCaptor.forClass(QuoteEmailFile.class);
         verify(emailFiles).save(saved.capture());
@@ -164,7 +167,7 @@ class QuoteEmailServiceTest {
         when(storage.open("quote-pdf/Q-100/Quote-Q-100.pdf")).thenThrow(new NoSuchFileException("missing"));
 
         assertThatThrownBy(() -> service.enqueue(4L, 9L, new QuoteEmailRequest(
-                "buyer@example.com", "", "A100 Q-100", "<p>Hello</p>", true)))
+                "buyer@example.com", "", "A100 Q-100", "<p>Hello</p>", true, null)))
                 .isInstanceOf(QuoteValidationException.class)
                 .hasMessage("Save the quote PDF before sending the email.");
         verify(outbox, never()).save(any());
@@ -178,13 +181,16 @@ class QuoteEmailServiceTest {
         when(outbox.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
 
         service.enqueue(4L, 9L, new QuoteEmailRequest(
-                "buyer@example.com", "", "A100 Q-100", "<p>Hello</p>", false));
+                "buyer@example.com", "", "A100 Q-100", "<p>Hello</p>", false, "feedback"));
 
         ArgumentCaptor<QuoteEmailOutbox> saved = ArgumentCaptor.forClass(QuoteEmailOutbox.class);
         verify(outbox).save(saved.capture());
+        assertThat(saved.getValue().getEmailKind()).isEqualTo(QuoteEmailOutbox.KIND_FEEDBACK);
         assertThat(saved.getValue().getPdfContent()).isNull();
         assertThat(saved.getValue().getAttachmentName()).isEmpty();
         assertThat(saved.getValue().getHtmlBody()).contains("Hello");
+        assertThat(quote.isFeedback()).isTrue();
+        assertThat(quote.getFeedbackAt()).isEqualTo(LocalDateTime.of(2026, 10, 22, 10, 0));
         verify(storage, never()).open(any());
         verify(quoteAttachments, never()).findByQidAndCategoryOrderByAttachmentIdAsc(any(), any());
         verify(emailFiles, never()).save(any());

@@ -4,6 +4,9 @@ import com.pnc.masters.quote.application.QuoteLockService;
 import com.pnc.masters.quote.application.QuoteReportService;
 import com.pnc.masters.quote.application.QuoteService;
 import com.pnc.masters.quote.application.QuoteTakeoverService;
+import com.pnc.masters.security.ModuleAccessLevel;
+import com.pnc.masters.security.ModuleAccessPolicy;
+import com.pnc.masters.security.ModuleAccessService;
 import jakarta.validation.Valid;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
@@ -29,19 +32,22 @@ public class QuoteController {
     private final QuoteLockService lockService;
     private final QuoteReportService reportService;
     private final QuoteTakeoverService takeoverService;
+    private final ModuleAccessService access;
 
     public QuoteController(QuoteService quoteService,
                            QuoteLockService lockService,
                            QuoteReportService reportService,
-                           QuoteTakeoverService takeoverService) {
+                           QuoteTakeoverService takeoverService,
+                           ModuleAccessService access) {
         this.quoteService = quoteService;
         this.lockService = lockService;
         this.reportService = reportService;
         this.takeoverService = takeoverService;
+        this.access = access;
     }
 
     @GetMapping
-    public Object findAll(
+    public QuotePageResponse findAll(
             @RequestParam(required = false) Integer page,
             @RequestParam(required = false) Integer size,
             @RequestParam(required = false) String status,
@@ -49,10 +55,19 @@ public class QuoteController {
             @RequestParam(required = false) String q,
             Authentication authentication
     ) {
-        if (page == null) {
-            return quoteService.findAll(userId(authentication));
-        }
-        return quoteService.page(userId(authentication), page, size, status, field, q);
+        return quoteService.page(userId(authentication), page == null ? 0 : page, size, status, field, q);
+    }
+
+    @GetMapping("/dashboard")
+    public QuoteDashboardResponse dashboard(Authentication authentication) {
+        Long userId = userId(authentication);
+        boolean reports = access.allows(userId, ModuleAccessPolicy.AccessDecision.module("REPORTS", ModuleAccessLevel.READ));
+        return quoteService.dashboard(userId, reports);
+    }
+
+    @GetMapping("/open")
+    public List<QuoteSummaryResponse> open(Authentication authentication) {
+        return quoteService.openQuotes(userId(authentication));
     }
 
     @GetMapping("/report")

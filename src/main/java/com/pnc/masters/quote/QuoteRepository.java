@@ -14,6 +14,35 @@ public interface QuoteRepository extends JpaRepository<Quote, Long>, JpaSpecific
 
     List<Quote> findAllByIsDeletedFalseOrderByCreatedAtDesc();
 
+    /** Open quotes for the dashboard and quick view, newest first. */
+    @Query("""
+            SELECT q FROM Quote q
+            WHERE q.isDeleted = false
+              AND LOWER(TRIM(q.status)) = 'open'
+            ORDER BY q.createdAt DESC, q.qid DESC
+            """)
+    List<Quote> findOpen();
+
+    /** Non-cancelled quotes created in the range. A blank status still counts. */
+    @Query("""
+            SELECT COUNT(q) FROM Quote q
+            WHERE q.isDeleted = false
+              AND (q.status IS NULL OR LOWER(TRIM(q.status)) <> 'cancelled')
+              AND q.createDate >= :start
+              AND q.createDate < :end
+            """)
+    long countActiveCreatedBetween(@Param("start") LocalDate start, @Param("end") LocalDate end);
+
+    /** Non-cancelled quotes received in the range. A blank status still counts. */
+    @Query("""
+            SELECT COUNT(q) FROM Quote q
+            WHERE q.isDeleted = false
+              AND (q.status IS NULL OR LOWER(TRIM(q.status)) <> 'cancelled')
+              AND q.receivedDate >= :start
+              AND q.receivedDate < :end
+            """)
+    long countActiveReceivedBetween(@Param("start") LocalDate start, @Param("end") LocalDate end);
+
     Optional<Quote> findByQidAndIsDeletedFalse(Long qid);
 
     boolean existsByQuoteNumberIgnoreCase(String quoteNumber);
@@ -123,6 +152,18 @@ public interface QuoteRepository extends JpaRepository<Quote, Long>, JpaSpecific
             """)
     List<Object[]> countByNcId();
 
+    /**
+     * One row per active quote that has an NC id or a number. The number is
+     * trimmed and lower-cased so a trailing A can be matched in memory.
+     */
+    @Query("""
+            SELECT q.ncId, LOWER(TRIM(q.ncNumber))
+            FROM Quote q
+            WHERE q.isDeleted = false
+              AND (q.ncId IS NOT NULL OR (q.ncNumber IS NOT NULL AND TRIM(q.ncNumber) <> ''))
+            """)
+    List<Object[]> findActiveNcLinks();
+
     @Query("""
             SELECT COUNT(q) FROM Quote q
             WHERE q.isDeleted = false
@@ -131,12 +172,33 @@ public interface QuoteRepository extends JpaRepository<Quote, Long>, JpaSpecific
     long countActiveByNcId(@Param("ncId") Long ncId);
 
     @Query("""
+            SELECT COUNT(q) FROM Quote q
+            WHERE q.isDeleted = false
+              AND (
+                q.ncId = :ncId
+                OR LOWER(TRIM(q.ncNumber)) IN :ncNumbers
+              )
+            """)
+    long countActiveByNcIdOrNumbers(@Param("ncId") Long ncId, @Param("ncNumbers") Collection<String> ncNumbers);
+
+    @Query("""
             SELECT q FROM Quote q
             WHERE q.isDeleted = false
               AND q.ncId = :ncId
             ORDER BY q.createdAt DESC, q.qid DESC
             """)
     List<Quote> findActiveByNcId(@Param("ncId") Long ncId);
+
+    @Query("""
+            SELECT q FROM Quote q
+            WHERE q.isDeleted = false
+              AND (
+                q.ncId = :ncId
+                OR LOWER(TRIM(q.ncNumber)) IN :ncNumbers
+              )
+            ORDER BY q.createdAt DESC, q.qid DESC
+            """)
+    List<Quote> findActiveByNcIdOrNumbers(@Param("ncId") Long ncId, @Param("ncNumbers") Collection<String> ncNumbers);
 
     /** How many non-deleted quotes are stored against each customer. */
     @Query("""

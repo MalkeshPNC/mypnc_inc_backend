@@ -19,6 +19,8 @@ class ModuleAccessPolicyTest {
     @Test
     void quoteWritesNeedWriteAndReadsNeedRead() {
         assertEquals(module("QUOTE", ModuleAccessLevel.READ), ModuleAccessPolicy.decide("GET", "/api/v1/quotes"));
+        assertEquals(module("QUOTE", ModuleAccessLevel.READ), ModuleAccessPolicy.decide("GET", "/api/v1/quotes/dashboard"));
+        assertEquals(module("QUOTE", ModuleAccessLevel.READ), ModuleAccessPolicy.decide("GET", "/api/v1/quotes/open"));
         assertEquals(module("QUOTE", ModuleAccessLevel.READ), ModuleAccessPolicy.decide("GET", "/api/v1/pcb-inventory"));
         assertEquals(module("QUOTE", ModuleAccessLevel.WRITE), ModuleAccessPolicy.decide("POST", "/api/v1/pcb-inventory/4/transactions"));
         assertEquals(module("QUOTE", ModuleAccessLevel.WRITE), ModuleAccessPolicy.decide("DELETE", "/api/v1/quotes/4"));

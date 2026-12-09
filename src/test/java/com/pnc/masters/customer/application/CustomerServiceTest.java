@@ -78,13 +78,13 @@ class CustomerServiceTest {
         Customer active = new Customer();
         active.setCustId(1L);
         active.setCustomer("Active customer");
-        when(customerRepository.findAllByIsDeletedFalseOrderByCustEntryDtDescCustIdDesc()).thenReturn(List.of(active));
+        when(customerRepository.findAllActiveWithSalesPeople()).thenReturn(List.of(active));
 
         List<CustomerResponse> response = customerService.findAll();
 
         assertThat(response).extracting(CustomerResponse::customer).containsExactly("Active customer");
         assertThat(response.get(0).companyBlobLogo()).isNull();
-        verify(customerRepository).findAllByIsDeletedFalseOrderByCustEntryDtDescCustIdDesc();
+        verify(customerRepository).findAllActiveWithSalesPeople();
         verify(customerRepository, never()).findAll();
         verify(customerRepository, never()).findCompanyBlobLogo(any());
     }
@@ -94,7 +94,7 @@ class CustomerServiceTest {
         Customer active = new Customer();
         active.setCustId(1L);
         active.setCustomer("Active customer");
-        when(customerRepository.findAllByIsDeletedFalseOrderByCustEntryDtDescCustIdDesc()).thenReturn(List.of(active));
+        when(customerRepository.findAllActiveWithSalesPeople()).thenReturn(List.of(active));
         when(contactRepository.findByCustomerCustIdInOrderByContIdAsc(List.of(1L)))
                 .thenReturn(List.of(contact(3L, active, "Ada", "Lovelace"), contact(8L, active, "Zoe", "Ng")));
 
@@ -109,7 +109,7 @@ class CustomerServiceTest {
         active.setCustId(1L);
         active.setCustomer("Active customer");
         active.setFollowupCount(4);
-        when(customerRepository.findAllByIsDeletedFalseOrderByCustEntryDtDescCustIdDesc()).thenReturn(List.of(active));
+        when(customerRepository.findAllActiveWithSalesPeople()).thenReturn(List.of(active));
         when(quoteRepository.countByCustId()).thenReturn(List.<Object[]>of(new Object[] { 1L, 3L }));
 
         CustomerResponse response = customerService.findAll().get(0);
@@ -361,7 +361,7 @@ class CustomerServiceTest {
         assertThat(response.custId()).isEqualTo(8L);
         assertThat(response.customer()).isEqualTo("Acme");
         assertThat(response.remarks()).isEqualTo("net 30");
-        verify(customerRepository, never()).findAllByIsDeletedFalseOrderByCustEntryDtDescCustIdDesc();
+        verify(customerRepository, never()).findAllActiveWithSalesPeople();
     }
 
     @Test

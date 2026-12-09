@@ -31,6 +31,7 @@ public record QuoteQuantityRequest(
         String comments,
         Boolean received,
         @Digits(integer = 4, fraction = 2, message = "commissionPercentage must have up to 4 integer digits and 2 decimals")
-        BigDecimal commissionPercentage
+        BigDecimal commissionPercentage,
+        BigDecimal recurringCharge
 ) {
 }

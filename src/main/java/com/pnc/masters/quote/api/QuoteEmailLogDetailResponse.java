@@ -18,6 +18,7 @@ public record QuoteEmailLogDetailResponse(
         LocalDateTime sentAt,
         Long sentByUserId,
         String sentByName,
-        String sentByEmail
+        String sentByEmail,
+        String kind
 ) {
 }

@@ -85,6 +85,9 @@ public class QuoteQuantity {
     @Column(name = "other_nre", precision = 12, scale = 2)
     private BigDecimal otherNre;
 
+    @Column(name = "recurring_charge", precision = 12, scale = 2)
+    private BigDecimal recurringCharge;
+
     @Column(name = "total", precision = 12, scale = 2)
     private BigDecimal total;
 
@@ -138,6 +141,8 @@ public class QuoteQuantity {
     public void setStencil(BigDecimal stencil) { this.stencil = stencil; }
     public BigDecimal getOtherNre() { return otherNre; }
     public void setOtherNre(BigDecimal otherNre) { this.otherNre = otherNre; }
+    public BigDecimal getRecurringCharge() { return recurringCharge; }
+    public void setRecurringCharge(BigDecimal recurringCharge) { this.recurringCharge = recurringCharge; }
     public BigDecimal getTotal() { return total; }
     public void setTotal(BigDecimal total) { this.total = total; }
     public String getComments() { return comments; }

@@ -54,6 +54,11 @@ public class TaskController {
         return tasks.options();
     }
 
+    @GetMapping("/{id}")
+    public TaskResponse get(@PathVariable Long id) {
+        return tasks.get(id);
+    }
+
     @PostMapping("/{id}/progress")
     public TaskResponse progress(@PathVariable Long id,
                                  @RequestBody TaskProgressRequest request,

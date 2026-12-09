@@ -1,5 +1,7 @@
 package com.pnc.masters.ncmaster;
 
+import com.pnc.masters.ncmaster.api.NcMasterHistoryResponse;
+import com.pnc.masters.ncmaster.api.NcMasterPageResponse;
 import com.pnc.masters.ncmaster.api.NcMasterRequest;
 import com.pnc.masters.ncmaster.api.NcMasterResponse;
 import com.pnc.masters.ncmaster.api.NcPartMatchResponse;
@@ -33,8 +35,16 @@ public class NcMasterController {
     }
 
     @GetMapping
-    public List<NcMasterResponse> findAll() {
-        return ncMasterService.findAll();
+    public Object findAll(
+            @RequestParam(required = false) Integer page,
+            @RequestParam(required = false) Integer size,
+            @RequestParam(required = false) String field,
+            @RequestParam(required = false) String q
+    ) {
+        if (page == null && (q == null || q.isBlank())) {
+            return ncMasterService.findAll();
+        }
+        return ncMasterService.page(page == null ? 0 : page, size, field, q);
     }
 
     @GetMapping("/by-number")
@@ -81,8 +91,18 @@ public class NcMasterController {
         return ncMasterService.quotes(id);
     }
 
+    @GetMapping("/{id}/history")
+    public List<NcMasterHistoryResponse> history(@PathVariable Long id) {
+        return ncMasterService.history(id);
+    }
+
     @PutMapping("/{id}")
-    public NcMasterResponse update(@PathVariable Long id, @Valid @RequestBody NcMasterRequest request) {
-        return ncMasterService.update(id, request);
+    public NcMasterResponse update(
+            @PathVariable Long id,
+            @Valid @RequestBody NcMasterRequest request,
+            Authentication authentication
+    ) {
+        Long userId = (Long) authentication.getPrincipal();
+        return ncMasterService.update(id, request, userId);
     }
 }

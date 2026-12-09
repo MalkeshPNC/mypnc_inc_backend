@@ -64,6 +64,8 @@ public record QuoteRequest(
         String assyQuotePerson,
         String pcbQuotePerson,
         /** Null keeps the single contId. An empty list clears every contact. */
-        @Valid List<QuoteContactRequest> contacts
+        @Valid List<QuoteContactRequest> contacts,
+        /** Comma-separated Quote Service List names of type RE. */
+        String recurringCharges
 ) {
 }

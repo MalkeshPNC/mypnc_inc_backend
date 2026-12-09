@@ -6,6 +6,7 @@ import com.pnc.masters.ncmaster.api.NcMasterRequest;
 import com.pnc.masters.ncmaster.api.NcNumberExistsException;
 import com.pnc.masters.quote.Quote;
 import com.pnc.masters.quote.QuoteRepository;
+import com.pnc.masters.revchange.RevChangeRequestRepository;
 import com.pnc.masters.security.AppUser;
 import com.pnc.masters.security.AppUserRepository;
 import org.junit.jupiter.api.Test;
@@ -16,12 +17,14 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.time.LocalDate;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -33,6 +36,8 @@ class NcMasterServiceTest {
     @Mock private PcbaNoteRepository pcbaNoteRepository;
     @Mock private AppUserRepository userRepository;
     @Mock private QuoteRepository quoteRepository;
+    @Mock private RevChangeRequestRepository revChangeRequests;
+    @Mock private NcMasterHistoryRepository historyRepository;
 
     @InjectMocks
     private NcMasterService service;
@@ -150,19 +155,57 @@ class NcMasterServiceTest {
         existing.setPcbaRev("B");
         when(ncMasterRepository.findById(2L)).thenReturn(Optional.of(existing));
         when(ncMasterRepository.existsByNcNumberIgnoreCaseAndNcIdNot("NC-200", 2L)).thenReturn(false);
-        when(quoteRepository.countActiveByNcId(2L)).thenReturn(1L);
+        when(quoteRepository.countActiveByNcIdOrNumbers(eq(2L), any())).thenReturn(1L);
         when(ncMasterRepository.save(any(NcMaster.class))).thenAnswer(invocation -> invocation.getArgument(0));
         when(pcbaNoteRepository.findByPcbaPartNumberIgnoreCase("PCBA-1")).thenReturn(Optional.empty());
 
         var response = service.update(2L, new NcMasterRequest(
                 "NC-200", "PCB-9", "Z", "PCBA-9", "Y", "still editable", null, null
-        ));
+        ), 7L);
 
         assertThat(response.pcbPartNumber()).isEqualTo("PCB-1");
         assertThat(response.pcbRev()).isEqualTo("A");
         assertThat(response.pcbaPartNumber()).isEqualTo("PCBA-1");
         assertThat(response.pcbaRev()).isEqualTo("B");
         assertThat(response.notes()).isEqualTo("still editable");
+    }
+
+    @Test
+    void updateStoresOldAndNewValuesForEachChangedField() {
+        NcMaster existing = new NcMaster();
+        existing.setNcId(2L);
+        existing.setNcNumber("NC-200");
+        existing.setNotes("keep");
+        existing.setNcAlert("old alert");
+        when(ncMasterRepository.findById(2L)).thenReturn(Optional.of(existing));
+        when(ncMasterRepository.existsByNcNumberIgnoreCaseAndNcIdNot("NC-200", 2L)).thenReturn(false);
+        when(quoteRepository.countActiveByNcIdOrNumbers(eq(2L), any())).thenReturn(0L);
+        when(ncMasterRepository.save(any(NcMaster.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        AppUser user = new AppUser();
+        user.setUserId(7L);
+        user.setDisplayName("Ada Lovelace");
+        when(userRepository.findById(7L)).thenReturn(Optional.of(user));
+
+        service.update(2L, new NcMasterRequest(
+                "NC-200", "PCB-9", null, null, null, "keep", "new alert", null
+        ), 7L);
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<NcMasterHistory>> saved = ArgumentCaptor.forClass(List.class);
+        verify(historyRepository).saveAll(saved.capture());
+        assertThat(saved.getValue()).hasSize(2);
+        assertThat(saved.getValue()).anySatisfy(row -> {
+            assertThat(row.getFieldName()).isEqualTo("PCB Part Number");
+            assertThat(row.getOldValue()).isNull();
+            assertThat(row.getNewValue()).isEqualTo("PCB-9");
+            assertThat(row.getChangedByName()).isEqualTo("Ada Lovelace");
+            assertThat(row.getChangedByUserId()).isEqualTo(7L);
+        });
+        assertThat(saved.getValue()).anySatisfy(row -> {
+            assertThat(row.getFieldName()).isEqualTo("NC Alert");
+            assertThat(row.getOldValue()).isEqualTo("old alert");
+            assertThat(row.getNewValue()).isEqualTo("new alert");
+        });
     }
 
     @Test
@@ -175,7 +218,8 @@ class NcMasterServiceTest {
 
         assertThatThrownBy(() -> service.update(
                 2L,
-                new NcMasterRequest("nc-100", null, null, null, null, null, null, null)
+                new NcMasterRequest("nc-100", null, null, null, null, null, null, null),
+                7L
         )).isInstanceOf(NcNumberExistsException.class);
     }
 
@@ -191,7 +235,7 @@ class NcMasterServiceTest {
         PcbaNote note = new PcbaNote();
         note.setPcbaNotes("watch the pads");
         when(pcbaNoteRepository.findByPcbaPartNumberIgnoreCase("PCBA-1")).thenReturn(Optional.of(note));
-        when(quoteRepository.countActiveByNcId(4L)).thenReturn(2L);
+        when(quoteRepository.countActiveByNcIdOrNumbers(eq(4L), any())).thenReturn(2L);
 
         var response = service.findByNumber(" nc-100 ");
 
@@ -205,14 +249,17 @@ class NcMasterServiceTest {
 
     @Test
     void quotesReturnsActiveRowsForThatNc() {
-        when(ncMasterRepository.existsById(4L)).thenReturn(true);
+        NcMaster record = new NcMaster();
+        record.setNcId(4L);
+        record.setNcNumber("58886");
+        when(ncMasterRepository.findById(4L)).thenReturn(Optional.of(record));
         Quote quote = new Quote();
         quote.setQid(12L);
         quote.setQuoteNumber("2026NC-100");
         quote.setStatus("Open");
         quote.setCustomerName("Acme");
         quote.setCreateDate(LocalDate.of(2026, 9, 2));
-        when(quoteRepository.findActiveByNcId(4L)).thenReturn(List.of(quote));
+        when(quoteRepository.findActiveByNcIdOrNumbers(eq(4L), any())).thenReturn(List.of(quote));
 
         var quotes = service.quotes(4L);
 
@@ -222,11 +269,30 @@ class NcMasterServiceTest {
         assertThat(quotes.get(0).status()).isEqualTo("Open");
         assertThat(quotes.get(0).customerName()).isEqualTo("Acme");
         assertThat(quotes.get(0).createDate()).isEqualTo(LocalDate.of(2026, 9, 2));
+        ArgumentCaptor<Collection<String>> keys = collectionCaptor();
+        verify(quoteRepository).findActiveByNcIdOrNumbers(eq(4L), keys.capture());
+        assertThat(keys.getValue()).containsExactlyInAnyOrder("58886", "58886a");
+    }
+
+    @Test
+    void findAllCountsAQuoteStoredWithOrWithoutTrailingA() {
+        NcMaster plain = nc("58886", 1L, "PCB-1", "A");
+        NcMaster suffixed = nc("58886A", 2L, "PCB-1", "B");
+        when(ncMasterRepository.findAllByOrderByCreatedAtDesc()).thenReturn(List.of(plain, suffixed));
+        when(quoteRepository.findActiveNcLinks()).thenReturn(List.<Object[]>of(
+                new Object[] { null, "58886a" },
+                new Object[] { 1L, "58886" }
+        ));
+
+        var rows = service.findAll();
+
+        assertThat(rows).extracting(row -> row.ncNumber()).containsExactly("58886", "58886A");
+        assertThat(rows).extracting(row -> row.quoteCount()).containsExactly(2, 2);
     }
 
     @Test
     void quotesRejectsAnUnknownNc() {
-        when(ncMasterRepository.existsById(4L)).thenReturn(false);
+        when(ncMasterRepository.findById(4L)).thenReturn(Optional.empty());
 
         assertThatThrownBy(() -> service.quotes(4L)).isInstanceOf(NcMasterNotFoundException.class);
     }
@@ -238,7 +304,8 @@ class NcMasterServiceTest {
         NcMaster near = nc("NC-300", 3L, "PCB1235", "C");
         NcMaster weak = nc("NC-400", 4L, "XYZ9999", "D");
         NcMaster self = nc("NC-500", 5L, "PCB-1234", "E");
-        when(ncMasterRepository.findAllByOrderByCreatedAtDesc()).thenReturn(List.of(exact, separators, near, weak, self));
+        when(ncMasterRepository.findPartRows()).thenReturn(List.of(
+                partRow(exact), partRow(separators), partRow(near), partRow(weak), partRow(self)));
 
         var matches = service.similar("pcb", "PCB-1234", 5L);
 
@@ -255,7 +322,7 @@ class NcMasterServiceTest {
         var matches = service.similar("pcba", "AB", null);
 
         assertThat(matches).isEmpty();
-        verify(ncMasterRepository, never()).findAllByOrderByCreatedAtDesc();
+        verify(ncMasterRepository, never()).findPartRows();
     }
 
     @Test
@@ -270,6 +337,22 @@ class NcMasterServiceTest {
 
         assertThatThrownBy(() -> service.findByNumber("nc-404"))
                 .isInstanceOf(NcMasterNotFoundException.class);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static ArgumentCaptor<Collection<String>> collectionCaptor() {
+        return ArgumentCaptor.forClass(Collection.class);
+    }
+
+    private static Object[] partRow(NcMaster record) {
+        return new Object[] {
+                record.getNcId(),
+                record.getNcNumber(),
+                record.getPcbPartNumber(),
+                record.getPcbRev(),
+                record.getPcbaPartNumber(),
+                record.getPcbaRev()
+        };
     }
 
     private static NcMaster nc(String number, long id, String pcbPartNumber, String pcbRev) {

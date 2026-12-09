@@ -2,6 +2,7 @@ package com.pnc.masters.quote.application;
 
 import com.pnc.masters.contact.Contact;
 import com.pnc.masters.contact.ContactRepository;
+import com.pnc.masters.customer.CustomerRepository;
 import com.pnc.masters.ncmaster.NcMaster;
 import com.pnc.masters.ncmaster.NcMasterRepository;
 import com.pnc.masters.quote.Quote;
@@ -14,6 +15,7 @@ import com.pnc.masters.quote.QuoteRepository;
 import com.pnc.masters.quote.api.QuoteContactRequest;
 import com.pnc.masters.quote.api.QuoteContactResponse;
 import com.pnc.masters.quote.api.QuoteCopyNumberResponse;
+import com.pnc.masters.quote.api.QuoteDashboardResponse;
 import com.pnc.masters.quote.api.QuoteFamilyResponse;
 import com.pnc.masters.quote.api.QuoteHistoryResponse;
 import com.pnc.masters.quote.api.QuoteLockResponse;
@@ -88,6 +90,8 @@ public class QuoteService {
     private final NcMasterRepository ncMasterRepository;
     private final ContactRepository contactRepository;
     private final QuoteAttachmentRepository attachmentRepository;
+    private final CustomerRepository customerRepository;
+    private final QuoteReportService reportService;
     private final Clock clock;
 
     public QuoteService(QuoteRepository quoteRepository,
@@ -97,6 +101,8 @@ public class QuoteService {
                         NcMasterRepository ncMasterRepository,
                         ContactRepository contactRepository,
                         QuoteAttachmentRepository attachmentRepository,
+                        CustomerRepository customerRepository,
+                        QuoteReportService reportService,
                         Clock clock) {
         this.quoteRepository = quoteRepository;
         this.historyRepository = historyRepository;
@@ -105,15 +111,69 @@ public class QuoteService {
         this.ncMasterRepository = ncMasterRepository;
         this.contactRepository = contactRepository;
         this.attachmentRepository = attachmentRepository;
+        this.customerRepository = customerRepository;
+        this.reportService = reportService;
         this.clock = clock;
     }
 
     @Transactional(readOnly = true)
     public List<QuoteSummaryResponse> findAll(Long userId) {
-        List<Quote> quotes = quoteRepository.findAllByIsDeletedFalseOrderByCreatedAtDesc();
+        return summarize(quoteRepository.findAllByIsDeletedFalseOrderByCreatedAtDesc(), userId, false);
+    }
+
+    /** Open quotes only, with family size counted across every active quote. */
+    @Transactional(readOnly = true)
+    public List<QuoteSummaryResponse> openQuotes(Long userId) {
+        return summarize(quoteRepository.findOpen(), userId, true);
+    }
+
+    /**
+     * Current-month counts and the open-quote table. Report money is filled
+     * only when the caller can read reports.
+     */
+    @Transactional(readOnly = true)
+    public QuoteDashboardResponse dashboard(Long userId, boolean includeReports) {
+        LocalDate today = LocalDate.now(clock);
+        LocalDate start = today.withDayOfMonth(1);
+        LocalDate end = start.plusMonths(1);
+        int quotesThisMonth = (int) quoteRepository.countActiveCreatedBetween(start, end);
+        int ordersThisMonth = (int) quoteRepository.countActiveReceivedBetween(start, end);
+        int newCustomers = (int) customerRepository.countAddedBetween(start.atStartOfDay(), end.atStartOfDay());
+        BigDecimal allWon = BigDecimal.ZERO;
+        BigDecimal newWon = BigDecimal.ZERO;
+        int winRatio = 0;
+        BigDecimal pcbRevenue = BigDecimal.ZERO;
+        if (includeReports) {
+            int month = today.getMonthValue();
+            for (var row : reportService.report(today.getYear())) {
+                if (row.month() == month) {
+                    allWon = row.allWon();
+                    newWon = row.newWon();
+                    winRatio = row.winRatio();
+                    pcbRevenue = row.pcbRevenue();
+                    break;
+                }
+            }
+        }
+        return new QuoteDashboardResponse(
+                quotesThisMonth,
+                ordersThisMonth,
+                newCustomers,
+                allWon,
+                newWon,
+                winRatio,
+                pcbRevenue,
+                includeReports,
+                openQuotes(userId));
+    }
+
+    private List<QuoteSummaryResponse> summarize(List<Quote> quotes, Long userId, boolean familyAcrossAll) {
+        if (quotes == null || quotes.isEmpty()) {
+            return List.of();
+        }
         List<Long> qids = quotes.stream().map(Quote::getQid).toList();
         Map<Long, QuoteLockResponse> locks = lockService.findAll(qids, userId);
-        Map<String, Integer> ncCounts = ncCounts(quotes);
+        Map<String, Integer> ncCounts = familyAcrossAll ? ncCountsForPage(quotes) : ncCounts(quotes);
         Map<Long, BigDecimal> receivedTotals = receivedTotals(qids);
         return quotes.stream()
                 .map(quote -> toSummary(
@@ -546,6 +606,7 @@ public class QuoteService {
         quote.setInternalNote2(blankToNull(request.internalNote2()));
         quote.setNotesToCustomer(blankToNull(request.notesToCustomer()));
         quote.setOtherNreCharges(blankToNull(request.otherNreCharges()));
+        quote.setRecurringCharges(blankToNull(request.recurringCharges()));
         quote.setReceivedDate(request.receivedDate());
         // A received quote always has a received date, whatever the client sent.
         if (quote.getReceivedDate() == null && isStatus(request.status(), RECEIVED_STATUS)) {
@@ -658,6 +719,7 @@ public class QuoteService {
         quantity.setAssyNre(row.assyNre());
         quantity.setStencil(row.stencil());
         quantity.setOtherNre(row.otherNre());
+        quantity.setRecurringCharge(row.recurringCharge());
         quantity.setComments(blankToNull(row.comments()));
         quantity.setReceived(isTrue(row.received()));
         // subTotal, totalSalesPct and total are derived, so whatever the client
@@ -685,7 +747,8 @@ public class QuoteService {
                 .add(zeroIfNull(quantity.getPcbNre()))
                 .add(zeroIfNull(quantity.getAssyNre()))
                 .add(zeroIfNull(quantity.getStencil()))
-                .add(zeroIfNull(quantity.getOtherNre())));
+                .add(zeroIfNull(quantity.getOtherNre()))
+                .add(zeroIfNull(quantity.getRecurringCharge())));
 
         quantity.setSubTotal(subTotal);
         quantity.setTotalSalesPct(totalSalesPct);
@@ -742,7 +805,7 @@ public class QuoteService {
                 quote.getAssyQuoteStatus(), quote.getPcbQuoteNumber(), quote.getPcbQuoteStatus(),
                 quote.getQuoteArray(), norm(quote.getCommissionPercentage()),
                 quote.getInternalNote1(), quote.getInternalNote2(), quote.getNotesToCustomer(),
-                quote.getOtherNreCharges(), quote.isPncNotes(), quote.isLaborOnly(),
+                quote.getOtherNreCharges(), quote.getRecurringCharges(), quote.isPncNotes(), quote.isLaborOnly(),
                 quote.isPartsScheduled(), quote.isFeedback(), quote.isItarc(), quote.isBerryc(),
                 quote.isSamsReview(), quote.getPcbaPlant(), quote.getPcbOrigin(), quote.getStatus(),
                 quote.isFaiReqPnc(), norm(quote.getFaiPcbWo()), norm(quote.getFaiPcbaWo()),
@@ -761,6 +824,7 @@ public class QuoteService {
                         norm(row.getConfCoat()), row.getServiceName(), norm(row.getServiceCharge()),
                         norm(row.getSubTotal()), norm(row.getTotalSalesPct()), norm(row.getPcbNre()),
                         norm(row.getAssyNre()), norm(row.getStencil()), norm(row.getOtherNre()),
+                        norm(row.getRecurringCharge()),
                         norm(row.getTotal()), row.getComments(), row.isReceived()
                 ))
                 .toList();
@@ -826,7 +890,9 @@ public class QuoteService {
                 lock,
                 familySize,
                 quote.getCustId(),
-                receivedTotal
+                receivedTotal,
+                quote.isFeedback(),
+                quote.getFeedbackAt()
         );
     }
 
@@ -894,7 +960,9 @@ public class QuoteService {
                 includeAudit ? lockService.find(quote.getQid(), userId) : null,
                 familySize,
                 attachmentRepository.findCategories(quote.getQid()),
-                toContactResponses(quote)
+                toContactResponses(quote),
+                quote.getRecurringCharges(),
+                quote.getFeedbackAt()
         );
     }
 
@@ -924,7 +992,8 @@ public class QuoteService {
                 quantity.getOtherNre(),
                 quantity.getTotal(),
                 quantity.getComments(),
-                quantity.isReceived()
+                quantity.isReceived(),
+                quantity.getRecurringCharge()
         );
     }
 

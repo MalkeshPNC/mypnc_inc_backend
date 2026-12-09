@@ -110,6 +110,10 @@ public class Quote {
     @Column(name = "other_nre_charges", length = 200)
     private String otherNreCharges;
 
+    /** Comma-separated Quote Service List names of type RE. */
+    @Column(name = "recurring_charges", length = 200)
+    private String recurringCharges;
+
     @Column(name = "received_date")
     private LocalDate receivedDate;
 
@@ -124,6 +128,9 @@ public class Quote {
 
     @Column(name = "feedback", nullable = false)
     private boolean feedback = false;
+
+    @Column(name = "feedback_at")
+    private LocalDateTime feedbackAt;
 
     @Column(name = "itarc", nullable = false)
     private boolean itarc = false;
@@ -257,6 +264,8 @@ public class Quote {
     public void setNotesToCustomer(String notesToCustomer) { this.notesToCustomer = notesToCustomer; }
     public String getOtherNreCharges() { return otherNreCharges; }
     public void setOtherNreCharges(String otherNreCharges) { this.otherNreCharges = otherNreCharges; }
+    public String getRecurringCharges() { return recurringCharges; }
+    public void setRecurringCharges(String recurringCharges) { this.recurringCharges = recurringCharges; }
     public LocalDate getReceivedDate() { return receivedDate; }
     public void setReceivedDate(LocalDate receivedDate) { this.receivedDate = receivedDate; }
     public boolean isPncNotes() { return pncNotes; }
@@ -267,6 +276,8 @@ public class Quote {
     public void setPartsScheduled(boolean partsScheduled) { this.partsScheduled = partsScheduled; }
     public boolean isFeedback() { return feedback; }
     public void setFeedback(boolean feedback) { this.feedback = feedback; }
+    public LocalDateTime getFeedbackAt() { return feedbackAt; }
+    public void setFeedbackAt(LocalDateTime feedbackAt) { this.feedbackAt = feedbackAt; }
     public boolean isItarc() { return itarc; }
     public void setItarc(boolean itarc) { this.itarc = itarc; }
     public boolean isBerryc() { return berryc; }

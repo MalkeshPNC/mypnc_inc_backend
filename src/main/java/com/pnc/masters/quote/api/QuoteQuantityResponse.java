@@ -27,6 +27,7 @@ public record QuoteQuantityResponse(
         BigDecimal otherNre,
         BigDecimal total,
         String comments,
-        boolean received
+        boolean received,
+        BigDecimal recurringCharge
 ) {
 }

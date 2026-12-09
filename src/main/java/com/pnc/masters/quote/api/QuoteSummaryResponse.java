@@ -2,6 +2,7 @@ package com.pnc.masters.quote.api;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 
 public record QuoteSummaryResponse(
         Long qid,
@@ -26,6 +27,8 @@ public record QuoteSummaryResponse(
         QuoteLockResponse lock,
         int familySize,
         Long custId,
-        BigDecimal receivedTotal
+        BigDecimal receivedTotal,
+        boolean feedback,
+        LocalDateTime feedbackAt
 ) {
 }

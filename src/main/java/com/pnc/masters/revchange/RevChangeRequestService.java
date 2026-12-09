@@ -2,12 +2,12 @@ package com.pnc.masters.revchange;
 
 import com.pnc.masters.ncmaster.NcMaster;
 import com.pnc.masters.ncmaster.NcMasterRepository;
+import com.pnc.masters.ncmaster.NcMasterService;
 import com.pnc.masters.ncmaster.api.NcMasterNotFoundException;
 import com.pnc.masters.notification.AppNotifier;
 import com.pnc.masters.quote.QuoteRepository;
 import com.pnc.masters.quote.api.QuoteNotFoundException;
 import com.pnc.masters.quote.application.QuoteService;
-import com.pnc.masters.quote.mail.CompanyMailbox;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.pnc.masters.revchange.api.RevChangeAnswers;
@@ -30,6 +30,7 @@ import com.pnc.masters.task.TaskAssignee;
 import com.pnc.masters.task.TaskAssigneeRepository;
 import com.pnc.masters.task.api.TaskCreateRequest;
 import com.pnc.masters.task.application.TaskService;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -48,11 +49,12 @@ public class RevChangeRequestService {
 
     static final String GROUP_NAME = "NC Rev Change Reviewer";
     private static final String GROUP_TYPE = "Task Management";
-    static final String TASK_TYPE = "NC Change Request";
+    static final String TASK_TYPE = "NC CHANGE RQUEST";
 
     private final RevChangeRequestRepository requests;
     private final RevChangeApprovalRepository approvals;
     private final NcMasterRepository ncMasters;
+    private final NcMasterService ncMasterService;
     private final QuoteRepository quotes;
     private final QuoteService quoteService;
     private final EmployeeGroupRepository groups;
@@ -61,12 +63,13 @@ public class RevChangeRequestService {
     private final TaskService tasks;
     private final TaskAssigneeRepository assignees;
     private final AppNotifier notifier;
-    private final CompanyMailbox mail;
+    private final ApplicationEventPublisher events;
     private final ObjectMapper json;
 
     public RevChangeRequestService(RevChangeRequestRepository requests,
                                    RevChangeApprovalRepository approvals,
                                    NcMasterRepository ncMasters,
+                                   NcMasterService ncMasterService,
                                    QuoteRepository quotes,
                                    QuoteService quoteService,
                                    EmployeeGroupRepository groups,
@@ -75,11 +78,12 @@ public class RevChangeRequestService {
                                    TaskService tasks,
                                    TaskAssigneeRepository assignees,
                                    AppNotifier notifier,
-                                   CompanyMailbox mail,
+                                   ApplicationEventPublisher events,
                                    ObjectMapper json) {
         this.requests = requests;
         this.approvals = approvals;
         this.ncMasters = ncMasters;
+        this.ncMasterService = ncMasterService;
         this.quotes = quotes;
         this.quoteService = quoteService;
         this.groups = groups;
@@ -88,7 +92,7 @@ public class RevChangeRequestService {
         this.tasks = tasks;
         this.assignees = assignees;
         this.notifier = notifier;
-        this.mail = mail;
+        this.events = events;
         this.json = json;
     }
 
@@ -165,21 +169,11 @@ public class RevChangeRequestService {
             approval.setRequestId(row.getRequestId());
             approval.setUserId(reviewer.getUserId());
             approval.setNotified(true);
-            String email = blank(reviewer.getEmail());
-            approval.setEmail(email);
-            if (email == null) {
-                approval.setEmailed(false);
-            } else {
-                try {
-                    notifierMail(email, title, description);
-                    approval.setEmailed(true);
-                } catch (RuntimeException exception) {
-                    approval.setEmailed(false);
-                    approval.setEmailError(limit(exception.getMessage(), 500));
-                }
-            }
+            approval.setEmail(blank(reviewer.getEmail()));
+            approval.setEmailed(false);
             savedApprovals.add(approvals.save(approval));
         }
+        events.publishEvent(new RevChangeRequestSubmitted(row.getRequestId()));
         return toResponse(row, savedApprovals, names(savedApprovals, row.getCreatedBy()), Map.of());
     }
 
@@ -309,7 +303,7 @@ public class RevChangeRequestService {
             row.setStatus(RevChangeRequest.APPROVED);
             row.setApprovedAt(LocalDateTime.now());
             if (RevChangeRules.keepSameQuote(row.getPcbDecision(), row.getAssyDecision())) {
-                applyKeptNc(row);
+                applyKeptNc(row, userId);
                 if (RevChangeRequest.QUOTE_WAITING.equals(row.getQuoteUpdate()) && row.getQid() != null) {
                     try {
                         quoteService.applyKeptRevisions(row.getQid(), row.getPcbNewRev(), row.getPcbaNewRev(), userId);
@@ -326,12 +320,8 @@ public class RevChangeRequestService {
         return toResponse(row, people, names(people, row.getCreatedBy()), ncNumber(row));
     }
 
-    private void applyKeptNc(RevChangeRequest row) {
-        ncMasters.findById(row.getNcId()).ifPresent(nc -> {
-            nc.setPcbRev(blank(row.getPcbNewRev()));
-            nc.setPcbaRev(blank(row.getPcbaNewRev()));
-            ncMasters.save(nc);
-        });
+    private void applyKeptNc(RevChangeRequest row, Long userId) {
+        ncMasterService.applyKeptRevisions(row.getNcId(), row.getPcbNewRev(), row.getPcbaNewRev(), userId);
     }
 
     private Map<Long, String> ncNumber(RevChangeRequest row) {
@@ -341,10 +331,6 @@ public class RevChangeRequestService {
         return ncMasters.findById(row.getNewNcId())
                 .map(nc -> Map.of(nc.getNcId(), nc.getNcNumber()))
                 .orElseGet(Map::of);
-    }
-
-    private void notifierMail(String email, String title, String description) {
-        mail.sendPlain(email, title, description);
     }
 
     private List<AppUser> reviewers() {

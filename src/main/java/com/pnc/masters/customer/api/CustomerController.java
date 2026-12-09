@@ -33,6 +33,12 @@ public class CustomerController {
         return customerService.findAll();
     }
 
+    @GetMapping("/lookup")
+    public List<CustomerLookupResponse> lookup(@RequestParam(required = false) String q,
+                                               @RequestParam(required = false) Integer limit) {
+        return customerService.lookup(q, limit);
+    }
+
     @GetMapping("/by-name")
     public CustomerResponse findByName(@RequestParam String name,
                                        @RequestParam(defaultValue = "false") boolean includeWinRatio) {

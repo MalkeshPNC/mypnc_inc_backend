@@ -73,29 +73,14 @@ public class DevTrackService {
         if (rows.isEmpty()) {
             return List.of();
         }
-        List<Long> ids = new ArrayList<>();
         Set<Long> userIds = new HashSet<>();
         for (DevTrack row : rows) {
-            ids.add(row.getTrackId());
             userIds.add(row.getCreatedBy());
-        }
-        Map<Long, List<DevTrackFile>> filesByTrack = new HashMap<>();
-        for (DevTrackFile file : files.findByTrackIdInOrderByFileIdAsc(ids)) {
-            filesByTrack.computeIfAbsent(file.getTrackId(), key -> new ArrayList<>()).add(file);
-        }
-        Map<Long, List<DevTrackComment>> commentsByTrack = new HashMap<>();
-        for (DevTrackComment comment : comments.findByTrackIdInOrderByCommentIdAsc(ids)) {
-            commentsByTrack.computeIfAbsent(comment.getTrackId(), key -> new ArrayList<>()).add(comment);
-            userIds.add(comment.getUserId());
         }
         Map<Long, String> names = names(userIds);
         List<DevTrackResponse> responses = new ArrayList<>();
         for (DevTrack row : rows) {
-            responses.add(response(
-                    row,
-                    names,
-                    filesByTrack.getOrDefault(row.getTrackId(), List.of()),
-                    commentsByTrack.getOrDefault(row.getTrackId(), List.of())));
+            responses.add(response(row, names, List.of(), List.of()));
         }
         return responses;
     }

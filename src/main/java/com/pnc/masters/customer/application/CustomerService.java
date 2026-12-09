@@ -9,6 +9,7 @@ import com.pnc.masters.customer.api.CustomerSalesPersonResponse;
 import com.pnc.masters.customer.api.CustomerRequest;
 import com.pnc.masters.customer.api.CustomerResponse;
 import com.pnc.masters.customer.api.CustomerSalesPersonRequest;
+import com.pnc.masters.customer.api.CustomerLookupResponse;
 import com.pnc.masters.customer.api.CustomerNotFoundException;
 import com.pnc.masters.quote.Quote;
 import com.pnc.masters.quote.QuoteRepository;
@@ -17,6 +18,7 @@ import com.pnc.masters.quote.application.CustomerWinRatio;
 import com.pnc.masters.salesperson.SalesPerson;
 import com.pnc.masters.salesperson.SalesPersonRepository;
 import com.pnc.masters.salesperson.api.SalesPersonNotFoundException;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -53,7 +55,7 @@ public class CustomerService {
 
     @Transactional(readOnly = true)
     public List<CustomerResponse> findAll() {
-        List<Customer> customers = customerRepository.findAllByIsDeletedFalseOrderByCustEntryDtDescCustIdDesc();
+        List<Customer> customers = customerRepository.findAllActiveWithSalesPeople();
         Map<Long, String> firstContacts = firstContactNames(customers.stream().map(Customer::getCustId).toList());
         Map<Long, Integer> quotes = quoteCounts();
         return customers.stream()
@@ -61,6 +63,28 @@ public class CustomerService {
                         customer,
                         firstContacts.get(customer.getCustId()),
                         quotes.getOrDefault(customer.getCustId(), 0)))
+                .toList();
+    }
+
+    /** Name search for pickers. A blank query returns the first names, alphabetically. */
+    @Transactional(readOnly = true)
+    public List<CustomerLookupResponse> lookup(String query, Integer limit) {
+        int size = limit == null || limit < 1 || limit > 50 ? 30 : limit;
+        String text = query == null ? "" : query.trim().toLowerCase(Locale.ROOT);
+        PageRequest page = PageRequest.of(0, size);
+        List<Customer> rows = text.isEmpty()
+                ? customerRepository.findActiveOrderByName(page)
+                : customerRepository.searchByName(likePattern(text), page);
+        if (rows == null) {
+            return List.of();
+        }
+        return rows.stream()
+                .map(customer -> new CustomerLookupResponse(
+                        customer.getCustId(),
+                        customer.getCustomer(),
+                        customer.getCustEntryDt(),
+                        customer.getReferredBy(),
+                        customer.getRemarks()))
                 .toList();
     }
 
@@ -240,6 +264,10 @@ public class CustomerService {
             return contact.getPhone().trim();
         }
         return "Contact #" + contact.getContId();
+    }
+
+    private static String likePattern(String text) {
+        return "%" + text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%";
     }
 
     private static boolean notBlank(String value) {
